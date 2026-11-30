@@ -169,3 +169,30 @@ test("sales overview: Sales access only; team table shows each person's month ag
   assert.deepEqual({ billed: me.now.billed, revenue: me.now.revenue, invoices: me.now.invoices, meetings: me.now.meetings }, { billed: 10000, revenue: 3000, invoices: 1, meetings: 0 });
   assert.equal(me.prev.billed, 0, "nothing the month before");
 });
+
+test("sales: each person gets a score and a target; leadership sets targets and per-person ones, a rep can't", async () => {
+  const before = await prisma.scoreSettings.findUnique({ where: { id: 1 } });
+  try {
+    let r = await call("GET", `/scores/sales?month=${M}`, tok.admin);
+    const me = r.body.people.find((p: any) => p.name === `seller ${run}`);
+    assert.ok(me.employeeId); assert.equal(me.score.parts.length, 3);
+    assert.equal(me.score.target, Math.round(r.body.targets.revenue / r.body.people.length));
+    assert.equal(r.body.canSetTargets, true);
+    assert.equal(typeof r.body.now.collected, "number");
+    assert.ok(r.body.now.collected >= r.body.people.reduce((a: number, p: any) => a + p.now.revenue, 0) - 0.01);
+    const body = { revenue: 500000, conversion: 25, meetings: 30, person: { [me.employeeId]: 12345 } };
+    assert.equal((await call("PUT", "/scores/sales/targets", tok.plain, body)).status, 403);
+    assert.equal((await call("PUT", "/scores/sales/targets", tok.admin, { ...body, conversion: 0 })).status, 400);
+    assert.equal((await call("PUT", "/scores/sales/targets", tok.admin, body)).status, 200);
+    r = await call("GET", `/scores/sales?month=${M}`, tok.admin);
+    const after = r.body.people.find((p: any) => p.employeeId === me.employeeId);
+    assert.equal(after.score.target, 12345); assert.equal(after.score.targetSetByHand, true);
+    assert.deepEqual([r.body.targets.revenue, r.body.targets.conversion, r.body.targets.meetings], [500000, 25, 30]);
+    // Leadership saving other targets keeps the per-person sales targets.
+    assert.equal((await call("PUT", "/scores/targets", tok.admin, { sales: { revenue: 500000, conversion: 25, meetings: 30 } })).status, 200);
+    assert.equal((await call("GET", "/scores/targets", tok.admin)).body.targets.sales.person[me.employeeId], 12345);
+  } finally {
+    if (before) await prisma.scoreSettings.update({ where: { id: 1 }, data: { targets: before.targets as object } });
+    else await prisma.scoreSettings.deleteMany({ where: { id: 1 } });
+  }
+});

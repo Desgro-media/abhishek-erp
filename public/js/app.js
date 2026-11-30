@@ -2680,7 +2680,9 @@ function deptPage(d){
   const ps = head ? planScore(d, s.month) : null, psP = head ? planScore(d, prevMonth(s.month)) : null;
   const attLabel = id => { const a = attendanceToday[id]; if(a) return attendanceLabel(a.status); const m = s.team.find(e=>e.id===id); return m && m.today ? attendanceLabel(ATTENDANCE_FROM_API[m.today]) : null; };
   const showToday = s.team.some(e=>attendanceToday[e.id] || e.today);
-  if(d===PM_DEPT) return pmDeptPageHTML(s, `${head && isLeadershipRole(currentUser) ? `<button class="btn btn-sm ghost" onclick="setSub('workspace','plans')">Action plans</button>` : (head && currentUser.name===head ? `<button class="btn btn-sm ghost" onclick="setSub('workspace','plan')">My action plan</button>` : '')}${isLeadershipRole(currentUser)?`<button class="btn btn-sm ghost" onclick="openAssignDeptHead('${esc(d)}')">${head?'Change head':'Assign head'}</button><button class="btn btn-sm ghost" onclick="openAssignDeptTeamLeads('${esc(d)}')">Team leads</button>`:''}`);
+  const headActions = `${head && isLeadershipRole(currentUser) ? `<button class="btn btn-sm ghost" onclick="setSub('workspace','plans')">Action plans</button>` : (head && currentUser.name===head ? `<button class="btn btn-sm ghost" onclick="setSub('workspace','plan')">My action plan</button>` : '')}${isLeadershipRole(currentUser)?`<button class="btn btn-sm ghost" onclick="openAssignDeptHead('${esc(d)}')">${head?'Change head':'Assign head'}</button><button class="btn btn-sm ghost" onclick="openAssignDeptTeamLeads('${esc(d)}')">Team leads</button>`:''}`;
+  if(d===PM_DEPT) return pmDeptPageHTML(s, headActions);
+  if(d==="Sales" && salesOverviewData) return salesOverviewPageHTML(headActions);
   const header = `<div class="panel" style="padding:16px 18px;display:flex;flex-wrap:wrap;gap:18px;align-items:center;justify-content:space-between;">
     <div style="display:flex;align-items:center;gap:12px;"><div class="mini-avatar" style="width:40px;height:40px;font-size:13px;">${head?initials(head):'—'}</div><div><div class="kpi-label">Department head</div><div style="font-weight:800;font-size:14px;">${head?esc(head):'Not assigned'}</div></div></div>
     <div><div class="kpi-label">Team leads</div><div style="font-weight:700;font-size:13px;">${(s.teamLeads||[]).length?(s.teamLeads).map(esc).join(', '):'<span class="faint">None</span>'}</div></div>
@@ -4095,6 +4097,7 @@ const MODULES = [
     {id:"plan", label:"My Action Plan", icon:"i-target", when:()=>isDeptHead(currentUser), count:()=>myPlanPending()},
     {id:"plans", label:"Dept Action Plans", icon:"i-target", when:()=>canSeePlans(currentUser), count:()=>openNeedsInput().length},
     {id:"score", label:"My Score", icon:"i-trend", when:()=>isPmMember(currentUser)},
+    {id:"sales", label:"My Sales", icon:"i-trend", when:()=>isSalesRole(currentUser) && !isLeadershipRole(currentUser)},
     {id:"tasks", label:"My Tasks", icon:"i-board", count:()=>currentUser?clientTasks.filter(t=>isMyTask(t) && t.status!=="Done").length+myContentItems.filter(i=>i.stage!=="Published").length:0},
     {id:"attendance", label:"My Attendance", icon:"i-attendance", count:()=>currentUser?leaveRequests.filter(l=>l.empId===currentUser.id && l.status==="Pending").length:0},
     {id:"payroll", label:"My Payroll", icon:"i-wallet", count:()=>currentUser?advances.filter(a=>a.empId===currentUser.id && a.status==="Pending").length + withdrawalRequests.filter(w=>w.empId===currentUser.id && w.status==="Pending").length:0},
@@ -4289,7 +4292,7 @@ const TAB_REFRESH = {
   "hr/programs":[loadHrPrograms], "hr/overview":[loadHrPrograms],
   "marketing/performance":[()=>loadMetaScore().catch(()=>{}), ()=>loadOwnAdMetrics().catch(()=>{})], "marketing/overview":[()=>loadMktTargets().catch(()=>{}), ()=>loadMetaScore(mktMonthNow()).catch(()=>{}), ()=>loadOwnAdMetrics().catch(()=>{}), ()=>loadSocial().catch(()=>{})], "workspace/overview":[()=>loadSocialStatus().catch(()=>{})],
   "sales/overview":[()=>loadSalesOverview().catch(()=>{}), ()=>loadLeads().catch(()=>{})],
-  "workspace/plan":[loadDeptHeads, loadActionPlans], "workspace/score":[loadDeptHeads, loadPmMine], "workspace/plans":[loadDeptHeads, loadActionPlans],
+  "workspace/plan":[loadDeptHeads, loadActionPlans], "workspace/score":[loadDeptHeads, loadPmMine], "workspace/sales":[()=>loadSalesOverview().catch(()=>{})], "workspace/plans":[loadDeptHeads, loadActionPlans],
   "calendar/main":[()=>loadCalendarDept().catch(()=>{}), ()=>loadCalendarPrograms().catch(()=>{}), ()=>loadCompanyEvents().catch(()=>{}), ()=>loadCalendarClientMeetings(), ()=>loadServiceBoards().catch(()=>{}), ()=>loadTasks().catch(()=>{}), ()=>loadPolicy().catch(()=>{})],
   "workspace/payments":[loadPaymentRequests], "hr/payments":[loadPaymentRequests], "accounts/requests":[loadPaymentRequests, loadPendingAdvanceDisbursements],
   "workspace/tasks":[loadTasks, loadMyContentItems], "marketing/content":[loadContentItems, ()=>loadMktTargets().catch(()=>{}), ()=>loadSocial().catch(()=>{}), ()=>loadOwnAdMetrics().catch(()=>{})],
@@ -4303,7 +4306,7 @@ const TAB_REFRESH = {
 function canLoadQuotes(){ return !!(currentUser && (currentUser.isAdmin || (currentUser.roles||[]).some(r=>r==='SALES'||r==='SALES_HEAD'))); }
 function refreshTab(mid, sid){
   let jobs = TAB_REFRESH[mid+"/"+sid];
-  if(!jobs && mid==="departments") jobs = sid==="overview" ? [loadDeptHeads, loadDeptOverview, ()=>loadDeptScores().catch(()=>{})] : (deptFromSlug(sid) ? [loadDeptHeads, ()=>loadActionPlans().catch(()=>{}), ()=>loadDeptScores().catch(()=>{}), ()=>loadDeptSummary(deptFromSlug(sid)), ...(deptFromSlug(sid)===PM_DEPT?[()=>loadPmTracking().catch(()=>{}), ()=>loadPmOverview().catch(()=>{ pmOverview = null; }), ()=>loadPmPerson().catch(()=>{ pmViewId = null; pmPerson = null; })]:[])] : null);
+  if(!jobs && mid==="departments") jobs = sid==="overview" ? [loadDeptHeads, loadDeptOverview, ()=>loadDeptScores().catch(()=>{})] : (deptFromSlug(sid) ? [loadDeptHeads, ()=>loadActionPlans().catch(()=>{}), ()=>loadDeptScores().catch(()=>{}), ()=>loadDeptSummary(deptFromSlug(sid)), ...(deptFromSlug(sid)==="Sales"?[()=>loadSalesOverview().catch(()=>{ salesOverviewData = null; }), ()=>loadLeads().catch(()=>{})]:[]), ...(deptFromSlug(sid)===PM_DEPT?[()=>loadPmTracking().catch(()=>{}), ()=>loadPmOverview().catch(()=>{ pmOverview = null; }), ()=>loadPmPerson().catch(()=>{ pmViewId = null; pmPerson = null; })]:[])] : null);
   if(!jobs) return;
   Promise.all(jobs.map(j=>j())).then(()=>{ if(nav.module===mid && nav.sub[mid]===sid && !nav.detail) render(); }).catch(err=>console.error("Couldn't refresh "+mid+"/"+sid, err));
 }
@@ -4348,6 +4351,7 @@ const TOPBAR_TITLES = {
     overview:["My Workspace", ()=>currentUser?currentUser.role+" · "+currentUser.name:"Your personal snapshot"],
     plan:["My Action Plan", ()=>{ const d = currentUser?headDeptOf(currentUser.name):null; return d ? d+" · file today's plan" : ""; }],
     score:["My Score", ()=>pmMine&&pmMine.scorecard[0]&&pmMine.scorecard[0].score!=null ? pmMine.scorecard[0].score+" / 100 · "+monthLabel(pmMine.month) : "Performance Marketing · "+monthLabel(pmMonth)],
+    sales:["My Sales", ()=>{ const d = salesOverviewData, p = d && currentUser && d.people.find(x=>x.employeeId===currentUser._dbId); return p && p.score.score!=null ? p.score.score+" / 100 · "+monthLabel(d.month) : "Sales · "+monthLabel(salesMonth); }],
     plans:["Dept Action Plans", ()=>{ const h = DEPARTMENTS.filter(d=>deptHeads[d]); return h.filter(d=>planFor(d,TODAY)).length+" of "+h.length+" heads filed today"; }],
     tasks:["My Tasks", ()=>currentUser?clientTasks.filter(t=>isMyTask(t) && t.status!=="Done").length+" open across your clients":""],
     attendance:["My Attendance","Check-in, this month's record, and your leave & WFH"],
@@ -4505,7 +4509,7 @@ function render(){
   if(nav.module==="dashboard") root.innerHTML = viewDashboard();
   else if(nav.module==="calendar") root.innerHTML = calendarView();
   else if(nav.module==="departments") root.innerHTML = nav.sub.departments==="overview" ? deptsOverview() : deptPage(deptFromSlug(nav.sub.departments));
-  else if(nav.module==="workspace") root.innerHTML = ({overview:workspaceOverview,plan:workspacePlan,plans:workspacePlansTeam,score:workspaceMyScore,tasks:workspaceTasks,attendance:workspaceAttendance,payroll:workspacePayroll,advance:workspaceAdvance,payments:workspacePaymentRequests,commission:workspaceCommission,leaderboard:workspaceLeaderboard,complaints:workspaceComplaints})[nav.sub.workspace]();
+  else if(nav.module==="workspace") root.innerHTML = ({overview:workspaceOverview,plan:workspacePlan,plans:workspacePlansTeam,score:workspaceMyScore,sales:workspaceMySales,tasks:workspaceTasks,attendance:workspaceAttendance,payroll:workspacePayroll,advance:workspaceAdvance,payments:workspacePaymentRequests,commission:workspaceCommission,leaderboard:workspaceLeaderboard,complaints:workspaceComplaints})[nav.sub.workspace]();
   else if(nav.module==="hr") root.innerHTML = ({overview:hrOverview,directory:hrDirectory,attendance:hrAttendance,hiring:hrHiring,programs:hrProgramsView,payroll:hrPayroll,advances:hrAdvances,payments:workspacePaymentRequests,complaints:hrComplaints,notices:hrNotices,policies:hrPolicies})[nav.sub.hr]();
   else if(nav.module==="marketing") root.innerHTML = ({overview:mktOverview,content:mktContent,performance:mktPerformance})[nav.sub.marketing]();
   else if(nav.module==="sales") root.innerHTML = ({overview:salesOverview,leads:mktLeads,quotes:mktQuotes,invoices:mktInvoices})[nav.sub.sales]();
@@ -7318,121 +7322,234 @@ function mktOverview(){
   ${socialPanelHTML(month)}`;
 }
 
-// Sales → Overview: the sales score, month-on-month pipeline numbers, the team and where leads stand.
-let salesOverviewData = null;   // {month, now, prev, targets, people} from /api/scores/sales
-async function loadSalesOverview(){ salesOverviewData = await apiJson("/api/scores/sales"); }
-function salesScorePanelHTML(){
-  const d = salesOverviewData; if(!d) return '';
-  const month = d.month, P = monthLabel(prevMonth(month)).split(' ')[0], Ps = P.slice(0,3);
-  const sc = d.now, sp = d.prev, partial = month===TODAY.slice(0,7);
-  const share = new Date(TODAY+"T00:00:00Z").getUTCDate()/new Date(Date.UTC(+month.slice(0,4), +month.slice(5,7), 0)).getUTCDate();
-  const tile = (label, now, was, fmt, opts) => { opts = opts||{}; return `<div style="padding:10px 12px;border-radius:8px;background:var(--surface-sunk);min-width:0;">
-    <div style="font-size:10px;font-weight:700;letter-spacing:.06em;text-transform:uppercase;color:var(--ink-faint);">${label}</div>
-    <div class="mono" style="font-size:17px;font-weight:800;margin-top:2px;">${now==null?'—':fmt(now)}</div>
-    <div style="font-size:10.5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${opts.sub!=null?opts.sub:(partial&&opts.total?`<span class="faint">${Ps} full month ${was==null?'—':fmt(was)}</span>`:`${now!=null&&was!=null?deltaHTML(now, was, {fmt}):''} <span class="faint">${Ps} ${was==null?'—':fmt(was)}</span>`)}</div>
-  </div>`; };
-  const rate = x => { const m = /· (\d+)% · target/.exec(x.parts.find(p=>p.key==="conversion").detail); return m ? +m[1] : null; };
-  const meetsOf = x => { const m = /^(\d+) of/.exec(x.parts.find(p=>p.key==="meetings").detail); return m ? +m[1] : 0; };
-  const tiles = [
-    tile("Sales booked", sc.booked, sp.booked, shortInr, {total:true}),
-    tile("Target", Math.round(sc.booked/d.targets.revenue*100), null, x=>x+'%', {sub:`<span class="faint">of ${shortInr(d.targets.revenue)}${partial?` · ${Math.round(share*100)}% of month gone`:''}</span>`}),
-    tile("Meetings", meetsOf(sc), meetsOf(sp), String, {total:true}),
-    tile("Lead conversion", rate(sc), rate(sp), x=>x+'%'),
-    tile("New leads", sc.stats.leadsNew, sp.stats.leadsNew, String, {total:true}),
-    tile("Won", sc.stats.won, sp.stats.won, String, {total:true}),
-  ].join('');
-  const foot = `<div style="display:flex;flex-direction:column;gap:8px;"><div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(120px,1fr));gap:8px;">${tiles}</div>
-    <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;font-size:11.5px;color:var(--ink-soft);"><span>Targets: ${shortInr(d.targets.revenue)} a month · ${d.targets.conversion}% lead conversion · ${d.targets.meetings} meetings</span><span style="display:flex;gap:6px;">${isSalesRole(currentUser)?`<button class="btn btn-sm ghost" onclick="setSub('sales','leads')">Log meeting</button>`:''}${isLeadershipRole(currentUser)?`<button class="btn btn-sm ghost" onclick="openScoreTargets()">Edit targets</button>`:''}</span></div></div>`;
-  return monthScorePanelHTML(`Sales Score · ${monthLabel(month)}`, `Target completion, lead conversion and meetings · vs ${P}`, sc, sp, P, foot);
+// Sales → Overview (also Departments → Sales): the sales score, the team ranked by money collected, what needs attention,
+// the pipeline and leads by department. Each salesperson's own view is My Workspace → My Sales; leadership and the
+// Sales head can open anyone's from the team table.
+let salesOverviewData = null;   // {month, now, prev, targets, people, canSetTargets, me} from /api/scores/sales
+let salesMonth = TODAY.slice(0,7), salesViewId = null;
+async function loadSalesOverview(){ salesOverviewData = await apiJson(`/api/scores/sales?month=${salesMonth}`); }
+function salesSetMonth(m){ salesMonth = m; loadSalesOverview().then(render).catch(err=>toast(err.message||"Couldn't load")); }
+function salesMonthSelect(){ return `<select class="field-input" style="width:auto;padding:5px 8px;font-size:12px;" aria-label="Month" onchange="salesSetMonth(this.value)">${pmMonthOptions().map(m=>`<option value="${m}" ${m===salesMonth?'selected':''}>${monthLabel(m)}</option>`).join('')}</select>`; }
+function salesOpenPerson(id){ salesViewId = id; render(); window.scrollTo(0,0); }
+function salesClosePerson(){ salesViewId = null; render(); }
+// Meta form / service name → department (e.g. "NEW PB 24-11-2016" is Marketing Consultation, "Web kerala" Web Development).
+function leadDeptOf(svc){
+  const s = String(svc||'').toUpperCase();
+  if(/PERFORMANCE|\bPM\b/.test(s)) return 'Performance Marketing';
+  if(/WEB|\bERP\b/.test(s)) return 'Web Development';
+  if(/PRODUCTION|MASTER/.test(s)) return 'Production';
+  if(/GRAPHIC/.test(s)) return 'Graphic Design';
+  if(/CONSULT|\bPB\b/.test(s)) return 'Marketing Consultation';
+  return 'Other';
 }
-// Sales overview: who got how many leads in each service (rows = salesperson, columns = service). Leadership view.
-let salesMatrixFilter = "ThisMonth";
-function setSalesMatrixFilter(v){ salesMatrixFilter = v; render(); }
-function salesLeadsByServiceHTML(){
-  const leads = marketingLeads.filter(l=>matchesDateFilter(l.createdDate, salesMatrixFilter));
-  const UN = "Not assigned (Open)";
-  const owners = new Set(assignableEmployees().filter(e=>e.dept==='Sales').map(e=>e.name));
-  leads.forEach(l=>{ if(l.leadOwner) owners.add(l.leadOwner); });
-  const rowsKeys = [...owners].sort((a,b)=>a.localeCompare(b)).concat(leads.some(l=>!l.leadOwner) ? [UN] : []);
-  const seen = new Set(leads.map(l=>l.serviceInterested));
-  const base = leadSheetServices.length ? leadSheetServices : SERVICE_DEPARTMENTS;
-  const allSvc = [...base, ...[...seen].filter(x=>!base.includes(x)).sort()];
-  const cols = allSvc.filter(sv=>seen.has(sv));
-  const hidden = allSvc.length - cols.length;
-  const n = (who, sv) => leads.filter(l=>(l.leadOwner||UN)===who && (sv==null || l.serviceInterested===sv)).length;
-  const rows = rowsKeys.map(who=>({who, per:cols.map(sv=>n(who,sv)), total:n(who,null)})).sort((a,b)=>b.total-a.total);
-  const colTotals = cols.map(sv=>leads.filter(l=>l.serviceInterested===sv).length);
-  const cellN = v => v ? `<b>${v}</b>` : `<span class="faint">–</span>`;
-  return `<div class="panel">
-    <div class="panel-head" style="flex-wrap:wrap;gap:10px;"><div><h3>Leads by salesperson and service</h3><div class="sub">${leads.length} lead${leads.length===1?'':'s'}${dateFilterSuffix(salesMatrixFilter)} · who is getting leads in which service${hidden?` · ${hidden} service${hidden===1?'':'s'} with no leads in this range hidden`:''}</div></div>
-      <div class="filter-group"><span class="filter-label">Show</span><select class="select-sm" onchange="setSalesMatrixFilter(this.value)">${dateFilterOptions(marketingLeads.map(l=>l.createdDate), salesMatrixFilter, {custom:true})}</select>${dateRangeInputs(salesMatrixFilter)}</div></div>
-    <div class="table-wrap"><table class="data"><thead><tr><th>Salesperson</th>${cols.map(sv=>`<th class="num">${esc(sv)}</th>`).join('')}<th class="num">Total</th></tr></thead>
-      <tbody>${rows.map(r=>`<tr><td><b>${esc(r.who)}</b></td>${r.per.map(v=>`<td class="num mono">${cellN(v)}</td>`).join('')}<td class="num mono"><b>${r.total}</b></td></tr>`).join('') || `<tr><td colspan="${cols.length+2}"><div class="empty">No leads in this range.</div></td></tr>`}
-      ${rows.length?`<tr style="background:var(--surface-2,rgba(0,0,0,.04));"><td><b>All salespeople</b></td>${colTotals.map(v=>`<td class="num mono"><b>${v}</b></td>`).join('')}<td class="num mono"><b>${leads.length}</b></td></tr>`:''}</tbody>
-    </table></div>
+const salesWinRate = x => x.leads ? Math.round(100*x.converted/x.leads) : null;
+const salesRanked = d => d.people.slice().sort((a,b)=>(b.now.revenue-a.now.revenue)||(b.now.billed-a.now.billed)||a.name.localeCompare(b.name));
+const salesPctColor = pct => pct>=100 ? 'var(--pos)' : pct>=50 ? 'var(--ink)' : 'var(--neg)';
+const salesPartsOf = sc => sc.parts.map(p=>({label:p.label, v:p.v, off:p.v==null, mark:p.v==null?'n/a':Math.round(p.v*p.w)+'/'+p.w, detail:p.detail}));
+const salesVs = (now, was, fmt, P) => was==null ? '' : now===was ? `<span class="faint">same as ${P}</span>` : `${deltaHTML(now, was, fmt?{fmt}:{})} <span class="faint">vs ${P} (${fmt?fmt(was):was})</span>`;
+function salesStageBars(rows, color){
+  const max = Math.max(1, ...rows.map(r=>r[1]));
+  return rows.map(([l,n,c,sub])=>`<div style="display:grid;grid-template-columns:150px 1fr 40px;gap:10px;align-items:center;font-size:12.5px;margin:7px 0;"><span>${esc(l)}</span><div class="bar-track" style="height:10px;"><div class="bar-fill" style="width:${n/max*100}%;background:${c||color||'var(--brand)'};"></div></div><b class="mono" style="text-align:right;">${n}</b></div>${sub?`<div class="subtext" style="margin:-4px 0 8px;">${esc(sub)}</div>`:''}`).join('');
+}
+
+function salesOverviewPageHTML(actions){
+  const d = salesOverviewData;
+  if(!d) return `<div class="empty">Loading Sales…</div>`;
+  if(salesViewId){
+    const p = d.people.find(x=>x.employeeId===salesViewId);
+    if(p){
+      const picker = `<button class="btn btn-sm ghost" onclick="salesClosePerson()">← Team</button><select class="field-input" style="width:auto;padding:5px 8px;font-size:12px;" aria-label="Salesperson" onchange="salesOpenPerson(this.value)">${d.people.map(x=>`<option value="${x.employeeId}" ${x.employeeId===salesViewId?'selected':''}>${esc(x.name)}</option>`).join('')}</select>`;
+      return `<div class="banner" style="align-items:center;background:var(--surface-sunk);color:var(--ink);"><div style="flex:1;font-size:12.5px;">You're seeing what <b>${esc(p.name)}</b> sees under My Workspace → My Sales.</div></div>` + salesPersonViewHTML(d, p, {top:picker});
+    }
+    salesViewId = null;
+  }
+  const month = d.month, M = monthLabel(month).split(' ')[0], P = monthLabel(prevMonth(month)).split(' ')[0], Ps = P.slice(0,3);
+  const T = d.targets, people = salesRanked(d), canView = d.canSetTargets || isLeadershipRole(currentUser);
+  const inM = l => (l.createdDate||'').slice(0,7)===month;
+  const monthLeads = marketingLeads.filter(inM);
+
+  // 1. Header + score
+  const header = `<div class="panel" style="padding:18px;">
+    <div style="display:flex;flex-wrap:wrap;gap:12px;align-items:center;justify-content:space-between;">
+      <div><h2 style="margin:0;font-size:20px;">Sales</h2><div class="subtext">${people.length} salespeople · ${monthLabel(month)}</div></div>
+      <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;">${salesMonthSelect()}${isSalesRole(currentUser)?`<button class="btn btn-sm ghost" onclick="setSub('sales','leads')">Log meeting</button>`:''}${d.canSetTargets?`<button class="btn btn-sm primary" onclick="salesOpenTargets()">Set targets</button>`:''}${actions||''}</div>
+    </div>
+    <div class="subtext" style="margin-top:8px;">Targets: ${shortInr(T.revenue)} invoiced · ${T.conversion}% lead conversion · ${T.meetings} meetings</div>
+    ${pmScoreHeadHTML(d.now.score, d.prev.score, P, salesPartsOf(d.now))}
   </div>`;
+
+  // 2. Numbers not already in the score
+  const sources = {}; monthLeads.forEach(l=>{ sources[l.source] = (sources[l.source]||0)+1; });
+  const topSrc = Object.entries(sources).sort((a,b)=>b[1]-a[1])[0];
+  const kpi = (label, val, sub) => `<div class="kpi-card"><div class="kpi-label">${label}</div><div class="kpi-value mono">${val}</div><div class="kpi-sub">${sub}</div></div>`;
+  const kpis = `<div class="kpi-grid">
+    ${kpi('Collected', inr(d.now.collected), salesVs(d.now.collected, d.prev.collected, shortInr, Ps))}
+    ${kpi('New leads', d.now.stats.leadsNew, salesVs(d.now.stats.leadsNew, d.prev.stats.leadsNew, null, Ps)+(topSrc?` · ${topSrc[1]} from ${esc(topSrc[0]||'unknown')}`:''))}
+    ${kpi('Won', d.now.stats.won, salesVs(d.now.stats.won, d.prev.stats.won, null, Ps))}
+  </div>`;
+
+  // 3. Needs attention
+  const att = [];
+  const conv = d.now.parts.find(p=>p.key==='conversion'), meet = d.now.parts.find(p=>p.key==='meetings'), tgt = d.now.parts.find(p=>p.key==='target');
+  const ln = d.now.stats.leadsNew, lp = d.prev.stats.leadsNew;
+  if(conv && conv.v!=null && conv.v<1){ const m = /· (\d+)% · target/.exec(conv.detail); att.push(['', `${lp && ln>=1.5*lp?`${(ln/lp).toFixed(1).replace(/\.0$/,'')}× the leads, c`:'C'}onversion ${m?'at '+m[1]+'%':'below target'} vs ${T.conversion}% target`, `${ln} leads vs ${lp} in ${P}. ${conv.detail}.`]); }
+  const stage = s => marketingLeads.filter(l=>leadStage(l)===s).length;
+  const stuck = ['Not Connected 1','Not Connected 2','Call Back'].map(s=>[s, stage(s)]);
+  const stuckN = stuck.reduce((a,x)=>a+x[1],0);
+  if(stuckN) att.push(['', `${stuckN} lead${stuckN===1?'':'s'} stuck before first conversation`, stuck.filter(x=>x[1]).map(x=>`${x[0]}: ${x[1]}`).join(' · ')]);
+  people.filter(p=>p.now.leads>=10 && !p.now.quotes && !p.now.invoices && !p.now.converted).forEach(p=>att.push(['', `${p.name}: ${p.now.leads} leads, nothing booked`, '0 quotes, 0 invoices, 0 won.']));
+  const meets = meet ? +((/^(\d+) of/.exec(meet.detail)||[])[1]||0) : 0;
+  if(meet && meet.v!=null && meet.v<0.5) att.push(['amb', `${meets} meeting${meets===1?'':'s'} logged, ${stage('Meeting')} lead${stage('Meeting')===1?'':'s'} at "Meeting" stage`, 'Meetings aren\'t being logged, so the meetings score is close to zero.']);
+  const hot = stage('Proposal Sent')+stage('Negotiation');
+  if(hot && tgt && tgt.v!=null && tgt.v<1) att.push(['amb', `${hot} lead${hot===1?'':'s'} in Proposal or Negotiation`, 'The fastest route to closing the gap to target.']);
+  const credited = people.reduce((a,p)=>a+p.now.revenue,0), loose = Math.round(d.now.collected-credited);
+  if(loose>0) att.push(['amb', `${inr(loose)} collected isn't credited to a salesperson`, `${inr(d.now.collected)} received in ${M}; the team rows add up to ${inr(credited)}. Those clients have no salesperson in the Sales team.`]);
+  const attention = `<div class="panel"><div class="panel-head"><div><h3>Needs attention</h3><div class="sub">${att.length?att.length+' thing'+(att.length===1?'':'s')+' to look at in '+M:'Nothing stands out this month'}</div></div></div>
+    ${att.length?`<div class="panel-body" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:10px;">${att.map(([k,b,x])=>`<div style="border-left:4px solid var(--${k?'warn':'neg'});background:var(--surface-sunk);border-radius:8px;padding:10px 12px;"><b style="display:block;font-size:13px;">${esc(b)}</b><span style="font-size:12px;color:var(--ink-soft);">${esc(x)}</span></div>`).join('')}</div>`:''}</div>`;
+
+  // 4. Team, ranked by money collected
+  const cv = (col, tg) => { const pct = tg ? Math.round(100*col/tg) : 0, c = salesPctColor(pct);
+    return `<div style="min-width:220px;"><div style="display:flex;justify-content:space-between;align-items:baseline;gap:10px;"><b class="mono">${inr(col)}</b><span style="font-size:12px;font-weight:800;color:${c};">${pct}%</span></div><div class="bar-track" style="height:8px;margin:5px 0 3px;"><div class="bar-fill" style="width:${Math.min(100,pct)}%;background:${c};"></div></div><div class="subtext">of ${inr(tg)} target</div></div>`; };
+  const prevLine = (n, o, p) => p.hasPrev ? `<div class="subtext">${n===o?'same':`<span style="color:${n>o?'var(--pos)':'var(--neg)'};">${n>o?'▲':'▼'}${Math.abs(n-o)}</span>`} · ${o}</div>` : '';
+  const sum = k => people.reduce((a,p)=>a+p.now[k],0), tgSum = people.reduce((a,p)=>a+p.score.target,0);
+  const team = `<div class="panel">
+    <div class="panel-head"><div><h3>Team</h3><div class="sub">Ranked by money collected in ${M}. Grey figure under leads and won is ${P}.</div></div></div>
+    <div class="table-wrap"><table class="data"><thead><tr><th>#</th><th>Salesperson</th><th class="num">Leads</th><th class="num">Won</th><th class="num">Win rate</th><th class="num">Score</th><th style="min-width:240px;">Collected vs target</th>${canView?'<th></th>':''}</tr></thead>
+    <tbody>${people.map((p,i)=>`<tr ${canView?`class="row-click" onclick="salesOpenPerson('${p.employeeId}')"`:''}>
+      <td><span style="display:inline-grid;place-items:center;width:22px;height:22px;border-radius:50%;font-size:11px;font-weight:800;${i===0&&p.now.revenue?'background:var(--brand);color:#fff;':'background:var(--surface-sunk);'}">${i+1}</span></td>
+      <td><div style="font-weight:700;">${esc(p.name)}</div><div class="subtext">${esc(p.role||'')}</div></td>
+      <td class="num mono">${p.now.leads}${prevLine(p.now.leads, p.prev.leads, p)}</td>
+      <td class="num mono">${p.now.converted}${prevLine(p.now.converted, p.prev.converted, p)}</td>
+      <td class="num mono">${salesWinRate(p.now)==null?'<span class="faint">—</span>':salesWinRate(p.now)+'%'}</td>
+      <td class="num">${p.score.score!=null?`<span class="pill ${pmScoreKind(p.score.score)}" style="font-weight:800;">${p.score.score}</span>`:'<span class="faint">—</span>'}</td>
+      <td>${cv(p.now.revenue, p.score.target)}${p.score.targetSetByHand?'<div class="subtext">target set by hand</div>':''}</td>
+      ${canView?`<td class="num"><button class="btn btn-sm ghost" onclick="event.stopPropagation();salesOpenPerson('${p.employeeId}')">View</button></td>`:''}
+    </tr>`).join('') || `<tr><td colspan="8"><div class="empty">No one in the Sales department yet.</div></td></tr>`}</tbody>
+    ${people.length?`<tfoot><tr style="font-weight:700;background:var(--surface-sunk);"><td></td><td>Team</td><td class="num mono">${sum('leads')}</td><td class="num mono">${sum('converted')}</td><td class="num mono">${sum('leads')?Math.round(100*sum('converted')/sum('leads'))+'%':'—'}</td><td></td><td>${cv(sum('revenue'), tgSum)}</td>${canView?'<td></td>':''}</tr></tfoot>`:''}
+    </table></div>
+    <div class="panel-body" style="padding-top:8px;"><div class="subtext">Win rate = won ÷ leads this month. Target = monthly target ÷ number of salespeople, unless set by hand in Set targets. Each person's score: collected vs their target 45% + conversion 30% + meetings 25% (their share of the meetings target).</div></div>
+  </div>`;
+
+  // 5. Pipeline + leads by department
+  const groups = [['Not reached yet',['New','Not Connected 1','Not Connected 2','Call Back']],['In conversation',['Contacted','Meeting','Proposal Sent','Negotiation']],['Closed',['Won','Lost']]];
+  const stageColor = s => ({'Not Connected 1':'var(--warn)','Not Connected 2':'var(--warn)','Call Back':'var(--warn)','Proposal Sent':'var(--neg)','Negotiation':'var(--neg)','Won':'var(--pos)','Lost':'var(--line)'})[s] || 'var(--ink)';
+  const pipeline = `<div class="panel"><div class="panel-head"><div><h3>Pipeline</h3><div class="sub">Where every open lead is today</div></div><button class="btn btn-sm ghost" onclick="setSub('sales','leads')">Open</button></div>
+    <div class="panel-body">${groups.map(([g,st])=>`<div class="kpi-label" style="margin-top:10px;">${g} · ${st.reduce((a,s)=>a+stage(s),0)}</div>${salesStageBars(st.map(s=>[s, stage(s), stageColor(s)]))}`).join('')}</div></div>`;
+  const byDept = {};
+  monthLeads.forEach(l=>{ const k = leadDeptOf(l.serviceInterested); byDept[k] = byDept[k] || {n:0, who:{}}; byDept[k].n++; const w = l.leadOwner||'Not assigned'; byDept[k].who[w] = (byDept[k].who[w]||0)+1; });
+  const deptRows = Object.entries(byDept).sort((a,b)=>b[1].n-a[1].n).map(([k,v])=>[k, v.n, 'var(--brand)', Object.entries(v.who).sort((a,b)=>b[1]-a[1]).map(([w,n])=>w.split(' ')[0]+' '+n).join(' · ')]);
+  const leadsDept = `<div class="panel"><div class="panel-head"><div><h3>Leads by department · ${M}</h3><div class="sub">Grey text shows who got the leads</div></div></div>
+    <div class="panel-body">${deptRows.length?salesStageBars(deptRows)+`<div style="display:flex;justify-content:space-between;border-top:1px solid var(--line);padding-top:8px;margin-top:6px;font-size:12.5px;"><b>Total</b><b class="mono">${monthLeads.length}</b></div><div class="subtext" style="margin-top:8px;">Forms counted under each department: Marketing Consultation includes PB forms · Web Development includes ERP · Production includes Master Package.</div>`:'<div class="empty">No leads this month.</div>'}</div></div>`;
+
+  return header + kpis + attention + team + `<div class="grid-2" style="align-items:start;">${pipeline}${leadsDept}</div>`;
 }
-function salesOverview(){
-  const month = TODAY.slice(0,7), prev = prevMonth(month), P = monthLabel(prev).split(' ')[0], M = monthLabel(month).split(' ')[0];
-  const months = lastMonths(month, 4);
-  const showMoney = !!currentUser && (isLeadershipRole(currentUser) || isSalesRole(currentUser));
-  const inM = (d,m) => (d||'').slice(0,7)===m;
-  const series = {
-    leads: months.map(m=>marketingLeads.filter(l=>inM(l.createdDate,m)).length),
-    quotes: months.map(m=>quotes.filter(q=>inM(q.createdDate,m)).length),
-    invoices: months.map(m=>invoices.filter(i=>inM(i.issued,m)).length),
-    invoiced: months.map(m=>invoices.filter(i=>inM(i.issued,m)).reduce((s,i)=>s+invoiceTotal(i),0)),
-    revenue: months.map(m=>invoices.reduce((s,i)=>s+(i.payments||[]).filter(p=>inM(p.date,m)).reduce((a,p)=>a+p.amount,0),0)),
+
+// One salesperson's month: score and rank, target, numbers vs last month, what to do, leads by department, where they stand.
+function salesPersonViewHTML(d, p, opts){
+  opts = opts || {};
+  const me = !!opts.mine, month = d.month, cur = month===TODAY.slice(0,7), M = monthLabel(month), Mn = M.split(' ')[0], P = monthLabel(prevMonth(month)).split(' ')[0].slice(0,3);
+  const ranked = salesRanked(d), pos = ranked.findIndex(x=>x.employeeId===p.employeeId)+1;
+  const t = p.now, o = p.hasPrev ? p.prev : null, tg = p.score.target, wr = salesWinRate(t);
+  const header = `<div class="panel" style="padding:18px;">
+    <div style="display:flex;flex-wrap:wrap;gap:12px;align-items:center;justify-content:space-between;">
+      <div><h2 style="margin:0;font-size:20px;">${esc(p.name)}</h2><div class="subtext">Sales · ${M}</div></div>
+      <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;">${opts.top||''}${salesMonthSelect()}<span style="display:inline-flex;align-items:center;border-radius:20px;padding:5px 12px;font-size:12px;font-weight:700;color:#fff;background:${pos===1&&t.revenue?'var(--brand)':'var(--ink)'};">#${pos} of ${ranked.length} by money collected</span></div>
+    </div>
+    ${pmScoreHeadHTML(p.score.score, p.prevScore, P, salesPartsOf(p.score).map((x,i)=>({...x, label:x.label+' · '+p.score.parts[i].w+'%'})))}
+  </div>`;
+
+  const pct = tg ? Math.round(100*t.revenue/tg) : 0, c = salesPctColor(pct), left = Math.max(0, tg-t.revenue);
+  const lastDay = new Date(Date.UTC(+month.slice(0,4), +month.slice(5,7), 0)).getUTCDate(), daysLeft = cur ? lastDay - +TODAY.slice(8) : 0;
+  const target = `<div class="panel"><div class="panel-head"><div><h3>${me?'My target':'Target'} · ${Mn}</h3><div class="sub">${p.score.targetSetByHand?'Set by hand':'Monthly target ÷ number of salespeople'}</div></div><span class="subtext">${cur?(daysLeft?`${daysLeft} day${daysLeft===1?'':'s'} left`:'Month ends today'):'Month closed'}</span></div>
+    <div class="panel-body">
+      <div style="display:flex;align-items:baseline;gap:8px;flex-wrap:wrap;"><b class="mono" style="font-size:28px;">${inr(t.revenue)}</b><span class="subtext">collected of ${inr(tg)}</span><span class="mono" style="margin-left:auto;font-size:22px;font-weight:800;color:${c};">${pct}%</span></div>
+      <div class="bar-track" style="height:14px;margin-top:10px;border-radius:7px;"><div class="bar-fill" style="width:${Math.min(100,pct)}%;background:${c};border-radius:7px;"></div></div>
+      <div style="font-size:12.5px;margin-top:12px;background:var(--surface-sunk);border-radius:8px;padding:10px 12px;">${left?`<b>${inr(left)}</b> short of target.${cur?` Payments that come in ${daysLeft?'before the month ends':'today'} still count for ${Mn}.`:''}`:`Target reached — <b>${inr(t.revenue-tg)}</b> above it.`}</div>
+    </div></div>`;
+
+  const tile = (l, v, sub) => `<div class="kpi-card"><div class="kpi-label">${l}</div><div class="kpi-value mono">${v}</div><div class="kpi-sub">${sub}</div></div>`;
+  const tiles = `<div class="kpi-grid">
+    ${tile('Leads', t.leads, o?salesVs(t.leads, o.leads, null, P):'')}
+    ${tile('Won', t.converted, o?salesVs(t.converted, o.converted, null, P):'')}
+    ${tile('Win rate', wr==null?'—':wr+'%', `target ${d.targets.conversion}%`)}
+    ${tile('Collected', shortInr(t.revenue), o?salesVs(t.revenue, o.revenue, shortInr, P):'')}
+  </div>`;
+
+  const mt = p.score.meetTarget, todo = [];
+  let todoHTML;
+  if(!cur) todoHTML = `<div style="display:flex;gap:12px;align-items:flex-start;padding:10px 0;"><div style="flex:none;width:26px;height:26px;border-radius:50%;display:grid;place-items:center;background:var(--pos-soft);color:var(--pos);font-weight:800;">✓</div><div><b style="display:block;font-size:13px;">${M} is closed</b><span style="font-size:12px;color:var(--ink-soft);">${left?`Finished ${inr(left)} short of target at ${pct}%.`:`Finished above target at ${pct}%.`}</span></div></div>`;
+  else {
+    if(left) todo.push(['', `Close the ${shortInr(left)} gap`, 'Chase every payment that is due, then the proposals closest to closing.']);
+    if(t.leads && !t.converted) todo.push(['', `${t.leads} leads, nothing won yet`, 'Pick the 10 warmest leads and book meetings this week.']);
+    else if(t.leads && wr<d.targets.conversion) todo.push(['', `Win rate ${wr}% vs ${d.targets.conversion}% target`, `Follow up on open leads before taking new ones — ${t.leads-t.converted} leads still open from this month.`]);
+    if(t.meetings<mt) todo.push(['amb', `Log ${me?'your':'their'} meetings (${t.meetings} of ${mt})`, 'Every client meeting goes in the ERP, or it counts as zero in the score.']);
+    if(!t.leads) todo.push(['amb', 'No new leads assigned this month', 'Ask your lead to assign leads, or work referrals from existing clients.']);
+    if(!todo.length) todo.push(['ok', 'All on track', 'Keep going.']);
+    todoHTML = todo.map(([k,b,x],i)=>`<div style="display:flex;gap:12px;align-items:flex-start;padding:10px 0;${i<todo.length-1?'border-bottom:1px solid var(--line);':''}"><div style="flex:none;width:26px;height:26px;border-radius:50%;display:grid;place-items:center;font-size:12px;font-weight:800;background:var(--${k==='ok'?'pos':k?'warn':'neg'}-soft);color:var(--${k==='ok'?'pos':k?'warn':'neg'});">${k==='ok'?'✓':i+1}</div><div><b style="display:block;font-size:13px;">${esc(b)}</b><span style="font-size:12px;color:var(--ink-soft);">${esc(x)}</span></div></div>`).join('');
+  }
+  const byDept = {}; Object.entries(t.services||{}).forEach(([s,n])=>{ const k = leadDeptOf(s); byDept[k] = (byDept[k]||0)+n; });
+  const deptRows = Object.entries(byDept).filter(x=>x[1]).sort((a,b)=>b[1]-a[1]).map(([k,n])=>[k,n]);
+  const two = `<div class="grid-2" style="align-items:start;">
+    <div class="panel"><div class="panel-head"><div><h3>To do</h3><div class="sub">What moves ${me?'your':'the'} score, most important first</div></div></div><div class="panel-body" style="padding-top:4px;">${todoHTML}</div></div>
+    <div class="panel"><div class="panel-head"><div><h3>${me?'My leads':'Leads'} by department</h3><div class="sub">${t.leads} lead${t.leads===1?'':'s'} in ${Mn}</div></div></div><div class="panel-body">${deptRows.length?salesStageBars(deptRows):'<div class="empty">No leads this month.</div>'}</div></div>
+  </div>`;
+
+  const ladder = `<div class="panel"><div class="panel-head"><div><h3>Where ${me?'I':'they'} stand</h3><div class="sub">Team ranked by money collected this month</div></div></div>
+    <div class="panel-body" style="display:flex;flex-direction:column;gap:2px;">${ranked.map((x,i)=>{ const self = x.employeeId===p.employeeId;
+      return `<div style="display:grid;grid-template-columns:28px 1fr auto;gap:10px;align-items:center;padding:8px 10px;border-radius:8px;font-size:13px;${self?'background:var(--brand-soft);font-weight:700;':''}"><span style="display:inline-grid;place-items:center;width:22px;height:22px;border-radius:50%;font-size:11px;font-weight:800;${self?'background:var(--brand);color:#fff;':'background:var(--surface-sunk);'}">${i+1}</span><span>${self&&me?'You':esc(x.name)}${self&&i>0?` <span class="faint" style="font-weight:400;">· ${shortInr(ranked[i-1].now.revenue-x.now.revenue)} behind #${i}</span>`:''}</span><span class="mono">${shortInr(x.now.revenue)}</span></div>`; }).join('')}</div></div>`;
+
+  return header + target + tiles + two + ladder;
+}
+
+function workspaceMySales(){
+  const d = salesOverviewData;
+  if(!d) return `<div class="empty">Loading your sales…</div>`;
+  const p = d.people.find(x=>x.employeeId===currentUser._dbId) || d.people.find(x=>x.name===currentUser.name);
+  if(!p) return `<div class="empty">You're not in the Sales team list, so there are no sales figures for you.</div>`;
+  return salesPersonViewHTML(d, p, {mine:true});
+}
+
+// Set targets (leadership or the Sales head): monthly target, conversion, meetings and a target per person.
+function salesOpenTargets(){
+  const d = salesOverviewData; if(!d || !d.canSetTargets) return;
+  const T = d.targets, people = d.people, DEF = {revenue:300000, conversion:20, meetings:20, person:{}};
+  const upd = () => {
+    const f = document.getElementById('f-sales-targets'), rev = Number(f.revenue.value)||0, auto = people.length ? Math.round(rev/people.length) : 0; let sum = 0;
+    f.querySelectorAll('input[data-p]').forEach(i=>{ i.placeholder = 'Auto: '+inr(auto); sum += i.value!=='' ? Number(i.value) : auto; });
+    const diff = sum-rev;
+    document.getElementById('sales-t-sum').innerHTML = `People total ${inr(sum)} · team ${inr(rev)} ${Math.abs(diff)>people.length?`<span class="neg">(${diff>0?'+':'−'}${inr(Math.abs(diff))} difference)</span>`:'<span class="pos">✓ matches</span>'}`;
   };
-  const people = salesOverviewData ? salesOverviewData.people.slice().sort((a,b)=>(b.now.revenue-a.now.revenue)||(b.now.billed-a.now.billed)||(b.now.converted-a.now.converted)) : [];
-  const best = people[0] && (people[0].now.revenue || people[0].now.billed || people[0].now.converted) ? people[0] : null;
-  const cell = (a, b, fmt) => `<td class="num"><div class="mono" style="font-weight:700;">${fmt?fmt(a):a}</div><div style="font-size:10.5px;">${vsHTML(a, b, {fmt:fmt||(x=>x)})}</div></td>`;
-  const sourceRows = LEAD_SOURCES.map(s=>({label:s, now:marketingLeads.filter(l=>l.source===s && inM(l.createdDate,month)).length, prev:marketingLeads.filter(l=>l.source===s && inM(l.createdDate,prev)).length})).filter(r=>r.now||r.prev).sort((a,b)=>b.now-a.now);
-  const stageCounts = LEAD_STAGES.map(s=>({label:s, n:marketingLeads.filter(l=>leadStage(l)===s).length}));
-  const maxStage = Math.max(1, ...stageCounts.map(x=>x.n));
-  return `
-  ${salesScorePanelHTML()}
-
-  <div class="panel">
-    <div class="panel-head"><div><h3>${M} vs ${P}</h3><div class="sub">${M} is month to date · bars show the last 4 months</div></div></div>
-    <div class="modal-body">
-      <div class="kpi-grid" style="grid-template-columns:repeat(auto-fit,minmax(150px,1fr));">
-        ${monthCardHTML("New leads", series.leads, months, x=>x)}
-        ${monthCardHTML("Quotes generated", series.quotes, months, x=>x)}
-        ${monthCardHTML("Invoices generated", series.invoices, months, x=>x, {}, showMoney?`<div class="kpi-sub faint">${inr(series.invoiced[3])} invoiced</div>`:'')}
-        ${showMoney ? monthCardHTML("Revenue received", series.revenue, months, inr) : ''}
+  const fill = src => { const f = document.getElementById('f-sales-targets'); f.revenue.value = src.revenue; f.conversion.value = src.conversion; f.meetings.value = src.meetings; f.querySelectorAll('input[data-p]').forEach(i=>{ i.value = src.person[i.dataset.p]!=null ? src.person[i.dataset.p] : ''; }); upd(); };
+  showModal(`
+    <div class="modal-head"><h3>Set targets · Sales</h3><button class="modal-close" onclick="closeModal()"><svg class="icon" style="width:14px;height:14px"><use href="#i-x"/></svg></button></div>
+    <form id="f-sales-targets"><div class="modal-body">
+      <div class="subtext" style="margin-top:0;">These drive the sales score and each person's target. Changing them re-scores every month, past ones included.</div>
+      <div><label class="field-label" for="st-rev">Monthly sales target (₹)</label><input class="field-input mono" id="st-rev" name="revenue" type="number" min="1" step="10000" required></div>
+      <div class="field-row">
+        <div><label class="field-label" for="st-conv">Lead conversion (%)</label><input class="field-input mono" id="st-conv" name="conversion" type="number" min="1" max="100" step="1" required><div class="subtext">Share of leads that become clients.</div></div>
+        <div><label class="field-label" for="st-meet">Meetings per month</label><input class="field-input mono" id="st-meet" name="meetings" type="number" min="1" step="1" required><div class="subtext">For the team; each person gets an equal share.</div></div>
       </div>
+      <div><span class="field-label">Target by person (₹ collected)</span><div class="subtext">Leave empty to split the monthly target equally.</div>
+        <div style="display:flex;flex-direction:column;gap:6px;margin-top:8px;">${people.map(p=>`<div style="display:grid;grid-template-columns:1fr 150px;gap:8px;align-items:center;font-size:13px;"><span>${esc(p.name)}</span><input class="field-input mono" type="number" min="0" step="10000" data-p="${p.employeeId}" aria-label="${esc(p.name)}'s target"></div>`).join('') || '<div class="faint" style="font-size:12px;">No one in Sales.</div>'}</div>
+        <div id="sales-t-sum" style="font-size:12px;margin-top:8px;"></div></div>
     </div>
-  </div>
-
-  ${isSalesRepRole(currentUser) ? '' : salesLeadsByServiceHTML()}
-
-  ${salesOverviewData ? `<div class="panel">
-    <div class="panel-head"><div><h3>Sales team · ${M}</h3><div class="sub">Each person against their own ${P} · ranked by revenue received from their clients</div></div>${best?`<div style="display:flex;align-items:center;gap:8px;"><span class="faint" style="font-size:12px;">Best this month</span>${pill('★ '+best.name,'pos')}</div>`:''}</div>
-    <div class="table-wrap"><table class="data"><thead><tr><th>#</th><th>Salesperson</th><th class="num">Leads</th><th class="num">Meetings</th><th class="num">Quotes</th><th class="num">Invoices</th>${showMoney?'<th class="num">Invoiced</th><th class="num">Revenue received</th>':''}<th class="num">Converted</th></tr></thead>
-      <tbody>${people.map((p,i)=>`<tr style="${best&&p===best?'background:var(--pos-soft);':''}">
-        <td class="mono" style="font-weight:800;">${i+1}</td>
-        <td><span class="assignee"><span class="mini-avatar sm">${initials(p.name)}</span><b>${esc(p.name)}</b></span>${best&&p===best?' '+pill('Best','pos'):''}</td>
-        ${cell(p.now.leads, p.prev.leads)}${cell(p.now.meetings, p.prev.meetings)}${cell(p.now.quotes, p.prev.quotes)}${cell(p.now.invoices, p.prev.invoices)}
-        ${showMoney?cell(p.now.billed, p.prev.billed, inr)+cell(p.now.revenue, p.prev.revenue, inr):''}
-        ${cell(p.now.converted, p.prev.converted)}
-      </tr>`).join('') || `<tr><td colspan="9"><div class="empty">No one in the Sales department yet.</div></td></tr>`}</tbody>
-    </table></div>
-  </div>` : ''}
-
-  <div class="grid-2" style="align-items:start;">
-    <div class="panel">
-      <div class="panel-head"><div><h3>New leads by source</h3><div class="sub">${M} vs ${P}</div></div><button class="btn btn-sm ghost" onclick="setSub('sales','leads')">Open</button></div>
-      <div class="panel-body" style="display:flex;flex-direction:column;gap:12px;">
-        ${sourceRows.length ? compareLegendHTML(month, prev)+compareBarsHTML(sourceRows) : '<div class="empty">No leads either month.</div>'}
-      </div>
-    </div>
-    <div class="panel">
-      <div class="panel-head"><div><h3>Sales pipeline</h3><div class="sub">Where every lead is today</div></div><button class="btn btn-sm ghost" onclick="setSub('sales','leads')">Open</button></div>
-      <div class="panel-body"><div style="display:flex;flex-direction:column;gap:6px;">${stageCounts.map(f=>`<div style="display:grid;grid-template-columns:110px 1fr 28px;gap:10px;align-items:center;font-size:12.5px;"><span class="muted">${f.label}</span><div class="bar-track" style="height:8px;"><div class="bar-fill" style="width:${f.n/maxStage*100}%;background:var(--${{neutral:'ink-faint',blue:'brand',warn:'warn',pos:'pos',neg:'neg'}[LEAD_STAGE_KIND[f.label]]||'brand'});"></div></div><b class="mono" style="text-align:right;">${f.n}</b></div>`).join('')}</div></div>
-    </div>
-  </div>`;
+    <div class="modal-foot"><button type="button" class="btn ghost" id="sales-t-reset">Reset to defaults</button><div style="display:flex;gap:8px;"><button type="button" class="btn ghost" onclick="closeModal()">Cancel</button><button type="submit" class="btn primary">Save targets</button></div></div></form>`);
+  const f = document.getElementById('f-sales-targets');
+  fill({revenue:T.revenue, conversion:T.conversion, meetings:T.meetings, person:T.person||{}});
+  f.addEventListener('input', upd);
+  document.getElementById('sales-t-reset').onclick = () => fill(DEF);
+  f.addEventListener('submit', async e=>{
+    e.preventDefault();
+    const person = {}; f.querySelectorAll('input[data-p]').forEach(i=>{ if(i.value!=='') person[i.dataset.p] = Number(i.value); });
+    const body = {revenue:Math.max(1, Number(f.revenue.value)||DEF.revenue), conversion:Math.min(100, Math.max(1, Number(f.conversion.value)||DEF.conversion)), meetings:Math.max(1, Number(f.meetings.value)||DEF.meetings), person};
+    try{
+      await apiJson('/api/scores/sales/targets', {method:'PUT', headers:{'Content-Type':'application/json'}, body:JSON.stringify(body)});
+      await Promise.all([loadSalesOverview(), loadDeptScores().catch(()=>{})]);
+      toast('Targets saved'); closeModal(); render();
+    }catch(err){ toast(err.message || "Couldn't save the targets"); }
+  });
 }
+function salesOverview(){ return salesOverviewPageHTML(); }
 
 // Content pipeline month filter — by each card's due date, like the Leads / Quotes / Invoices filters.
 let contentMonthFilter = "All";
