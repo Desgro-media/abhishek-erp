@@ -26,11 +26,19 @@ export const getSocial: RequestHandler = asyncHandler(async (req, res) => {
   const owner = await getOwner();
   const leader = await isLeadership(u);
   if (!leader && !roles.includes("ADMIN") && !roles.includes("CONTENT") && !isOwner(u, owner)) return res.status(403).json({ error: "Forbidden" });
-  const [stats, notes] = await Promise.all([prisma.socialStat.findMany({ orderBy: [{ month: "asc" }, { platform: "asc" }] }), prisma.socialNote.findMany()]);
+  const [stats, notes, months, organic] = await Promise.all([
+    prisma.socialStat.findMany({ orderBy: [{ month: "asc" }, { platform: "asc" }] }), prisma.socialNote.findMany(), prisma.marketingMonth.findMany(),
+    prisma.lead.findMany({ where: { source: "Organic" }, select: { createdAt: true } }),
+  ]);
+  // Organic leads per IST month — the leads whose source is "Organic", counted for the Marketing Score.
+  const organicLeads: Record<string, number> = {};
+  for (const l of organic) { const m = new Date(l.createdAt.getTime() + 5.5 * 3600_000).toISOString().slice(0, 7); organicLeads[m] = (organicLeads[m] ?? 0) + 1; }
   res.json({
     owner, canUpdate: leader || isOwner(u, owner), platforms: SOCIAL_PLATFORMS,
     stats: stats.map((s) => ({ month: s.month, platform: s.platform, followers: s.followers, reach: s.reach, impressions: s.impressions, engagements: s.engagements, profileVisits: s.profileVisits, linkClicks: s.linkClicks, updatedBy: s.updatedBy, updatedOn: s.updatedAt.toISOString().slice(0, 10) })),
     notes: Object.fromEntries(notes.map((n) => [n.month, { text: n.text, by: n.updatedBy, on: n.updatedAt.toISOString().slice(0, 10) }])),
+    applications: Object.fromEntries(months.map((m) => [m.month, m.applications])),
+    organicLeads,
   });
 });
 
@@ -48,9 +56,11 @@ const bodySchema = z.object({
     platform: z.string().refine((p) => SOCIAL_PLATFORMS.includes(p), "Unknown platform"),
     followers: n, reach: n.default(0), engagements: n.default(0),
     impressions: n.nullable().optional(), profileVisits: n.nullable().optional(), linkClicks: n.nullable().optional(),
-  })).min(1),
+  })).default([]),
   note: z.string().trim().max(2000).optional(),
-});
+  // Organic applications for the month, typed in by the owner. null / missing = not given (clears an earlier number).
+  applications: n.nullable().optional(),
+}).refine((b) => b.stats.length > 0 || b.applications != null, "Fill in at least one platform or the applications");
 
 export const saveSocial: RequestHandler = asyncHandler(async (req, res) => {
   const u = req.user!, month = req.params.month;
@@ -60,7 +70,7 @@ export const saveSocial: RequestHandler = asyncHandler(async (req, res) => {
   if (!(await isLeadership(u)) && !isOwner(u, owner)) return res.status(403).json({ error: "Forbidden — the marketing owner or leadership only" });
   const parsed = bodySchema.safeParse(req.body);
   if (!parsed.success) return res.status(400).json({ error: "Invalid numbers", details: parsed.error.flatten().fieldErrors });
-  const { stats, note } = parsed.data;
+  const { stats, note, applications } = parsed.data;
   await prisma.$transaction(async (tx) => {
     for (const s of stats) {
       const data = { followers: s.followers, reach: s.reach, engagements: s.engagements, impressions: s.impressions ?? null, profileVisits: s.profileVisits ?? null, linkClicks: s.linkClicks ?? null, updatedBy: u.name };
@@ -68,6 +78,8 @@ export const saveSocial: RequestHandler = asyncHandler(async (req, res) => {
     }
     if (note) await tx.socialNote.upsert({ where: { month }, create: { month, text: note, updatedBy: u.name }, update: { text: note, updatedBy: u.name } });
     else await tx.socialNote.deleteMany({ where: { month } });
+    if (applications != null) await tx.marketingMonth.upsert({ where: { month }, create: { month, applications, updatedBy: u.name }, update: { applications, updatedBy: u.name } });
+    else await tx.marketingMonth.deleteMany({ where: { month } });
   });
   await recordAudit({ userId: u.sub, action: "SOCIAL_STATS_SET", entityType: "SocialStat", entityId: month, beforeData: null, afterData: parsed.data, ipAddress: req.ip, userAgent: req.headers["user-agent"] ?? null });
   res.json({ ok: true });

@@ -12,15 +12,17 @@ const ratingsSchema = z.object({
 const linkSchema = z.object({ regenerate: z.boolean().optional(), depts: z.array(z.string().min(1)).min(1).optional() });
 
 type Caller = { roles?: string[]; name: string; employeeId: string | null };
-// Who may share a client's feedback link or read its feedback: leadership, the client's account manager, any department head.
+// Admin and HR have full access to client feedback, like leadership.
+const fullAccess = async (u: Caller) => (u.roles ?? []).some((r) => r === "ADMIN" || r === "HR") || (await isLeadership(u));
+// Who may share a client's feedback link or read its feedback: admin/HR/leadership, the client's account manager, any department head.
 async function canShare(u: Caller, client: { accountManager: string | null }) {
-  if ((u.roles ?? []).includes("ADMIN") || (await isLeadership(u))) return true;
+  if (await fullAccess(u)) return true;
   if ((client.accountManager ?? "").trim().toLowerCase() === u.name.trim().toLowerCase()) return true;
   return (await headedDepartments(u)).length > 0;
 }
-// Logging what a client said on a call is the account manager's or leadership's job (not every department head's).
+// Logging what a client said on a call is the account manager's, admin/HR's or leadership's job (not every department head's).
 async function canLog(u: Caller, client: { accountManager: string | null }) {
-  if ((u.roles ?? []).includes("ADMIN") || (await isLeadership(u))) return true;
+  if (await fullAccess(u)) return true;
   return (client.accountManager ?? "").trim().toLowerCase() === u.name.trim().toLowerCase();
 }
 const linkDto = (l: { token: string; depts: string[]; month: string }) => ({ token: l.token, depts: l.depts, month: l.month, closesOn: linkClosesOn(l.month), open: linkIsOpen(l.month) });

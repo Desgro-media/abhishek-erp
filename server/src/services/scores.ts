@@ -16,15 +16,19 @@ export interface Targets {
   deptClientGrowth: number;       // % a month
   sales: { revenue: number; conversion: number; meetings: number };
   meta: { roas: number; cpl: number; conv: number };
-  // Marketing Score: defaults for every month, plus optional per-month overrides ("YYYY-MM"). `content` = posts to publish that month.
-  marketing: { followerGrowth: number; engagement: number; months: Record<string, { content?: number; followerGrowth?: number; engagement?: number }> };
+  // Marketing Score: defaults for every month, plus optional per-month overrides ("YYYY-MM"). `content` = posts to publish
+  // that month; `organicLeads` / `applications` = how many of each the month should bring. `engagement` is no longer scored.
+  marketing: {
+    followerGrowth: number; engagement: number; organicLeads: number; applications: number;
+    months: Record<string, { content?: number; followerGrowth?: number; engagement?: number; organicLeads?: number; applications?: number }>;
+  };
 }
 export const DEFAULT_TARGETS: Targets = {
   deptRevenue: { "Marketing Consultation": 100000, "Web Development": 75000, "Production": 50000, "Graphic Design": 50000, "Performance Marketing": 75000 },
   deptClientGrowth: 10,
   sales: { revenue: 300000, conversion: 20, meetings: 20 },
   meta: { roas: 5, cpl: 250, conv: 5 },
-  marketing: { followerGrowth: 3, engagement: 5, months: {} },
+  marketing: { followerGrowth: 3, engagement: 5, organicLeads: 10, applications: 10, months: {} },
 };
 
 export async function getTargets(): Promise<Targets> {
@@ -75,6 +79,26 @@ export async function deptRevenueCollected(dept: string, month: string) {
   }
   return collected;
 }
+// Money received per IST day per service department since `since` — each payment split across the departments by the
+// invoice's item amounts (same split as deptRevenueCollected). For the Meta Ads page's return on ad spend.
+export async function deptRevenueByDay(since: Date) {
+  const invoices = await prisma.invoice.findMany({ where: { payments: { some: { paidDate: { gte: since } } } }, include: { items: true, payments: true } });
+  const out = new Map<string, number>();
+  for (const inv of invoices) {
+    const total = inv.items.reduce((s, it) => s + num(it.amount), 0);
+    if (total <= 0) continue;
+    for (const p of inv.payments.filter((x) => x.paidDate >= since)) {
+      const day = p.paidDate.toISOString().slice(0, 10);
+      for (const it of inv.items) {
+        if (!SERVICE_DEPARTMENTS.includes(it.dept)) continue;
+        const k = `${day}|${it.dept}`;
+        out.set(k, (out.get(k) ?? 0) + num(p.amount) * (num(it.amount) / total));
+      }
+    }
+  }
+  return [...out].map(([k, amount]) => { const [day, dept] = k.split("|"); return { day, dept, amount: Math.round(amount * 100) / 100 }; });
+}
+
 export async function deptClientScore(dept: string, month: string, t: Targets): Promise<Score> {
   const prev = prevMonthOf(month), Ps = new Date(`${prev}-01T00:00:00Z`).toLocaleString("en-US", { month: "short", timeZone: "UTC" });
   const [now, was, rev, fb] = await Promise.all([liveClientCount(dept, month), liveClientCount(dept, prev), deptRevenueCollected(dept, month), prisma.clientFeedback.findMany({ where: { dept, month }, select: { rating: true } })]);

@@ -1810,6 +1810,17 @@ model SocialStat {
   @@map("social_stats")
 }
 
+// Numbers the marketing owner types in each month that no platform or ERP record gives us — organic applications
+// (counted toward the Marketing Score).
+model MarketingMonth {
+  month        String   @id // YYYY-MM
+  applications Int
+  updatedBy    String   @map("updated_by")
+  updatedAt    DateTime @updatedAt @map("updated_at")
+
+  @@map("marketing_months")
+}
+
 // The month's written takeaways from the insights — one note per month.
 model SocialNote {
   month     String   @id

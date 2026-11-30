@@ -66,6 +66,13 @@ test("only Admin / Content can read or write; everyone else (and no token) is re
   assert.equal((await call("GET", "/content/own-ad-metrics", tok.admin)).status, 200);
 });
 
+test("department revenue (for return on ad spend) goes to leadership only, not the Content team", async () => {
+  const admin = (await call("GET", "/content/own-ad-metrics", tok.admin)).body;
+  assert.ok(Array.isArray(admin.deptRevenue), "Admin gets per-day department revenue");
+  for (const r of admin.deptRevenue) { assert.match(r.day, /^\d{4}-\d{2}-\d{2}$/); assert.equal(typeof r.amount, "number"); }
+  assert.equal((await call("GET", "/content/own-ad-metrics", tok.content)).body.deptRevenue, null);
+});
+
 test("validation: negatives, fractions, junk dates, impossible dates and future dates are refused; nothing is stored", async () => {
   const bad: unknown[] = [
     { ...good, spend: -1 },

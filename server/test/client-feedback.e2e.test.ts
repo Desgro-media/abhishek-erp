@@ -21,7 +21,7 @@ let base: string;
 let prisma: typeof import("../src/db/prisma").prisma;
 const run = `f${Date.now().toString(36)}`;
 const D1 = "Graphic Design", D2 = "Performance Marketing";
-let tok: { admin: string; am: string; other: string; head: string };
+let tok: { admin: string; am: string; other: string; head: string; hr: string };
 let clientId = "", amName = "";
 const created = { users: [] as string[], employees: [] as string[], clients: [] as string[] };
 let savedHead: { employeeId: string | null } | null = null;
@@ -48,7 +48,7 @@ before(async () => {
   const am = await mkEmp("acctmgr", D1), headEmp = await mkEmp("prodhead", "Production");
   amName = am.name;
   await prisma.departmentHead.upsert({ where: { dept: "Production" }, create: { dept: "Production", employeeId: headEmp.id, updatedBy: "t" }, update: { employeeId: headEmp.id } });
-  tok = { admin: await mkTok("admin", ["ADMIN"], null), am: await mkTok("acctmgr", ["EMPLOYEE"], am), other: await mkTok("other", ["EMPLOYEE"], null), head: await mkTok("prodhead", ["EMPLOYEE"], headEmp) };
+  tok = { admin: await mkTok("admin", ["ADMIN"], null), am: await mkTok("acctmgr", ["EMPLOYEE"], am), other: await mkTok("other", ["EMPLOYEE"], null), head: await mkTok("prodhead", ["EMPLOYEE"], headEmp), hr: await mkTok("hrm", ["HR", "EMPLOYEE"], null) };
   const c = await prisma.client.create({ data: { clientCode: `CFC-${run}`, name: `Rated ${run}`, services: [D1, D2], status: "ACTIVE", onboardedAt: new Date("2020-02-01"), accountManager: am.name } });
   created.clients.push(c.id); clientId = c.id;
   server = app.listen(0);
@@ -109,6 +109,10 @@ test("staff logging: account manager / leadership only; read access; replaces th
   assert.equal(mine.rating, 3); assert.match(mine.via, /Logged by acctmgr/); assert.equal(got.body.canLog, true);
   assert.equal((await call("GET", `/crm/clients/${clientId}/feedback`, tok.other)).status, 403);
   assert.equal((await call("GET", `/crm/clients/${clientId}/feedback`, tok.head)).body.canLog, false);
+  // HR has full access: reads the feedback, may log it and share the link.
+  const hr = await call("GET", `/crm/clients/${clientId}/feedback`, tok.hr);
+  assert.equal(hr.status, 200); assert.equal(hr.body.canLog, true); assert.ok(hr.body.feedback.length > 0);
+  assert.equal((await call("POST", `/crm/clients/${clientId}/feedback-link`, tok.hr, {})).status, 200);
 });
 
 test("feedback feeds the department score and the department page", async () => {

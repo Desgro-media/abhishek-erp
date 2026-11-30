@@ -59,6 +59,7 @@ before(async () => {
 after(async () => {
   await prisma.socialStat.deleteMany({ where: { month: { in: [NOW, PAST] } } });
   await prisma.socialNote.deleteMany({ where: { month: { in: [NOW, PAST] } } });
+  await prisma.marketingMonth.deleteMany({ where: { month: { in: [NOW, PAST] } } });
   if (savedSettings) await prisma.marketingSettings.update({ where: { id: 1 }, data: savedSettings }); else await prisma.marketingSettings.deleteMany({ where: { id: 1 } });
   await prisma.employee.deleteMany({ where: { id: { in: created.employees } } });
   await prisma.user.deleteMany({ where: { id: { in: created.users } } });
@@ -105,6 +106,25 @@ test("status: the owner is told this month is pending until someone saves it", a
   await call("PUT", `/scores/social/${NOW}`, tok.owner, { stats: [row("Instagram", 10), row("LinkedIn", 5)] });
   s = await call("GET", "/scores/social/status", tok.owner);
   assert.equal(s.body.pending, false);
+});
+
+test("organic applications: typed in with (or without) the platform numbers, cleared when left blank; organic leads counted per month", async () => {
+  assert.equal((await call("PUT", `/scores/social/${PAST}`, tok.owner, { stats: [], applications: 7 })).status, 200, "applications alone is enough");
+  let r = (await call("GET", "/scores/social", tok.content)).body;
+  assert.equal(r.applications[PAST], 7);
+  assert.equal(typeof r.organicLeads, "object");
+  assert.equal((await call("PUT", `/scores/social/${PAST}`, tok.owner, { stats: [row("Instagram", 900)], applications: 9 })).status, 200);
+  assert.equal((await call("GET", "/scores/social", tok.content)).body.applications[PAST], 9);
+  assert.equal((await call("PUT", `/scores/social/${PAST}`, tok.owner, { stats: [row("Instagram", 900)] })).status, 200);
+  assert.equal((await call("GET", "/scores/social", tok.content)).body.applications[PAST], undefined, "left blank clears it");
+  assert.equal((await call("PUT", `/scores/social/${PAST}`, tok.owner, { stats: [] })).status, 400, "nothing at all is refused");
+  assert.equal((await call("PUT", `/scores/social/${PAST}`, tok.owner, { stats: [], applications: -1 })).status, 400);
+
+  const before = (await call("GET", "/scores/social", tok.content)).body.organicLeads[NOW] ?? 0;
+  const lead = await prisma.lead.create({ data: { leadCode: `LD-${run}`, name: `Organic ${run}`, source: "Organic", serviceInterested: "Web Development" } });
+  try {
+    assert.equal((await call("GET", "/scores/social", tok.content)).body.organicLeads[NOW], before + 1);
+  } finally { await prisma.lead.delete({ where: { id: lead.id } }); }
 });
 
 test("owner setting: leadership only, a real current employee", async () => {

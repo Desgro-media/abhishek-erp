@@ -21,7 +21,12 @@ const targetsSchema = z.object({
   marketing: z.object({
     followerGrowth: z.number().min(0.1).max(100),
     engagement: z.number().min(0.1).max(100),
-    months: z.record(z.string().regex(monthRe), z.object({ content: z.number().int().min(1).max(10000).optional(), followerGrowth: z.number().min(0.1).max(100).optional(), engagement: z.number().min(0.1).max(100).optional() })),
+    organicLeads: z.number().int().min(1).max(100000),
+    applications: z.number().int().min(1).max(100000),
+    months: z.record(z.string().regex(monthRe), z.object({
+      content: z.number().int().min(1).max(10000).optional(), followerGrowth: z.number().min(0.1).max(100).optional(), engagement: z.number().min(0.1).max(100).optional(),
+      organicLeads: z.number().int().min(1).max(100000).optional(), applications: z.number().int().min(1).max(100000).optional(),
+    })),
   }),
 });
 // Leadership only. A partial body keeps the other targets as they are.
