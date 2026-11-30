@@ -14,7 +14,8 @@ import { sheetLeadsInMonth } from "./leadSheet";
 export interface Targets {
   deptRevenue: Record<string, number>;
   deptClientGrowth: number;       // % a month
-  sales: { revenue: number; conversion: number; meetings: number };
+  // `person`: monthly target (₹ collected) set by hand per salesperson (employee id); anyone not listed gets revenue ÷ team size.
+  sales: { revenue: number; conversion: number; meetings: number; person?: Record<string, number> };
   meta: { roas: number; cpl: number; conv: number };
   // Marketing Score: defaults for every month, plus optional per-month overrides ("YYYY-MM"). `content` = posts to publish
   // that month; `organicLeads` / `applications` = how many of each the month should bring. `engagement` is no longer scored.
@@ -22,6 +23,10 @@ export interface Targets {
     followerGrowth: number; engagement: number; organicLeads: number; applications: number;
     months: Record<string, { content?: number; followerGrowth?: number; engagement?: number; organicLeads?: number; applications?: number }>;
   };
+  // Performance Marketing (set by its head or leadership): client growth (% a month; null = the shared deptClientGrowth),
+  // the average rating that earns full marks, the share of clients that should rate (%), and revenue targets set by hand
+  // per person (employee id → ₹ a month; anyone not listed gets department target × their clients ÷ all clients).
+  pm: { growth: number | null; rating: number; coverage: number; person: Record<string, number> };
 }
 export const DEFAULT_TARGETS: Targets = {
   deptRevenue: { "Marketing Consultation": 100000, "Web Development": 75000, "Production": 50000, "Graphic Design": 50000, "Performance Marketing": 75000 },
@@ -29,6 +34,7 @@ export const DEFAULT_TARGETS: Targets = {
   sales: { revenue: 300000, conversion: 20, meetings: 20 },
   meta: { roas: 5, cpl: 250, conv: 5 },
   marketing: { followerGrowth: 3, engagement: 5, organicLeads: 10, applications: 10, months: {} },
+  pm: { growth: null, rating: 5, coverage: 100, person: {} },
 };
 
 export async function getTargets(): Promise<Targets> {
@@ -37,9 +43,10 @@ export async function getTargets(): Promise<Targets> {
   return {
     deptRevenue: { ...DEFAULT_TARGETS.deptRevenue, ...(t.deptRevenue ?? {}) },
     deptClientGrowth: t.deptClientGrowth ?? DEFAULT_TARGETS.deptClientGrowth,
-    sales: { ...DEFAULT_TARGETS.sales, ...(t.sales ?? {}) },
+    sales: { ...DEFAULT_TARGETS.sales, ...(t.sales ?? {}), person: { ...(t.sales?.person ?? {}) } },
     meta: { ...DEFAULT_TARGETS.meta, ...(t.meta ?? {}) },
     marketing: { ...DEFAULT_TARGETS.marketing, ...(t.marketing ?? {}), months: { ...(t.marketing?.months ?? {}) } },
+    pm: { ...DEFAULT_TARGETS.pm, ...(t.pm ?? {}), person: { ...(t.pm?.person ?? {}) } },
   };
 }
 
@@ -103,13 +110,17 @@ export async function deptClientScore(dept: string, month: string, t: Targets): 
   const prev = prevMonthOf(month), Ps = new Date(`${prev}-01T00:00:00Z`).toLocaleString("en-US", { month: "short", timeZone: "UTC" });
   const [now, was, rev, fb] = await Promise.all([liveClientCount(dept, month), liveClientCount(dept, prev), deptRevenueCollected(dept, month), prisma.clientFeedback.findMany({ where: { dept, month }, select: { rating: true } })]);
   const avg = fb.length ? fb.reduce((s, f) => s + f.rating, 0) / fb.length : null;
-  const goal = was * (1 + t.deptClientGrowth / 100);
+  // Performance Marketing has its own growth, rating and coverage targets; every other department uses the shared ones.
+  const isPm = dept === "Performance Marketing";
+  const growthT = isPm && t.pm.growth != null ? t.pm.growth : t.deptClientGrowth;
+  const rateT = isPm ? t.pm.rating : 5, covT = isPm ? t.pm.coverage : 100;
+  const goal = was * (1 + growthT / 100);
   const growthV = now || was ? (was ? Math.min(1, now / goal) : 1) : null;
   const target = t.deptRevenue[dept] ?? 0, share = elapsedShare(month), due = target * share;
   const parts: Part[] = [
-    { key: "growth", label: "Client growth", w: 25, v: growthV, detail: now || was ? `${now} client${now === 1 ? "" : "s"} vs ${was} in ${Ps}${now > was ? ` · +${now - was}` : now < was ? ` · lost ${was - now}` : " · no change"} · target +${t.deptClientGrowth}%` : "no clients either month" },
-    { key: "satisfaction", label: "Client satisfaction", w: 30, v: avg == null ? null : (avg - 1) / 4, detail: fb.length ? `${avg!.toFixed(1)} ★ average from ${fb.length} client${fb.length === 1 ? "" : "s"}` : "no client feedback yet" },
-    { key: "feedback", label: "Feedback coverage", w: 15, v: now ? Math.min(1, fb.length / now) : null, detail: now ? `${fb.length} of ${now} clients gave feedback` : "no clients this month" },
+    { key: "growth", label: "Client growth", w: 25, v: growthV, detail: now || was ? `${now} client${now === 1 ? "" : "s"} vs ${was} in ${Ps}${now > was ? ` · +${now - was}` : now < was ? ` · lost ${was - now}` : " · no change"} · target +${growthT}%` : "no clients either month" },
+    { key: "satisfaction", label: "Client satisfaction", w: 30, v: avg == null ? null : Math.max(0, Math.min(1, (avg - 1) / (rateT - 1))), detail: fb.length ? `${avg!.toFixed(1)} ★ average from ${fb.length} client${fb.length === 1 ? "" : "s"}${isPm ? ` · target ${rateT} ★` : ""}` : "no client feedback yet" },
+    { key: "feedback", label: "Feedback coverage", w: 15, v: now ? Math.min(1, fb.length / now / (covT / 100)) : null, detail: now ? `${fb.length} of ${now} clients gave feedback${isPm ? ` · target ${covT}%` : ""}` : "no clients this month" },
     { key: "revenue", label: "Department revenue", w: 30, v: due ? Math.min(1, rev / due) : null, detail: !target ? "no revenue target set" : `${shortInr(rev)} received of ${shortInr(target)} target${share < 1 ? ` · ${Math.round(share * 100)}% of the month gone` : ""}` },
   ];
   return { score: weightedScore(parts), parts, month };
@@ -150,19 +161,21 @@ export async function salesMonthStats(month: string) {
 export async function salesPeopleMonth(month: string) {
   const range = { gte: monthStart(month), lte: new Date(monthEnd(month).getTime() + 86399_000) };
   const dayRange = { gte: monthStart(month), lte: monthEnd(month) };
-  const names = (await prisma.employee.findMany({ where: { dept: "Sales", NOT: { employmentStatus: "LEFT" } }, select: { name: true } })).map((e) => e.name);
-  return Promise.all(names.map(async (name) => {
-    const [leads, converted, quotes, meetings, invs] = await Promise.all([
+  const staff = await prisma.employee.findMany({ where: { dept: "Sales", NOT: { employmentStatus: "LEFT" } }, select: { id: true, name: true, role: true }, orderBy: { name: "asc" } });
+  return Promise.all(staff.map(async ({ id: employeeId, name, role }) => {
+    const [leads, converted, quotes, meetings, invs, svc] = await Promise.all([
       prisma.lead.count({ where: { leadOwner: name, createdAt: range } }),
       prisma.lead.count({ where: { leadOwner: name, convertedClientId: { not: null }, stageChangedAt: range } }),
       prisma.quote.count({ where: { createdBy: name, createdAt: range } }),
       prisma.salesMeeting.count({ where: { by: name, date: dayRange } }),
       prisma.invoice.findMany({ where: { client: { salesPerson: name }, OR: [{ issuedAt: dayRange }, { payments: { some: { paidDate: dayRange } } }] }, include: { items: true, payments: true } }),
+      prisma.lead.groupBy({ by: ["serviceInterested"], where: { leadOwner: name, createdAt: range }, _count: { _all: true } }),
     ]);
     const issued = invs.filter((i) => i.issuedAt >= dayRange.gte && i.issuedAt <= dayRange.lte);
     const billed = issued.reduce((s, i) => s + i.items.reduce((a, it) => a + num(it.amount), 0), 0);
     const revenue = invs.reduce((s, i) => s + i.payments.filter((p) => p.paidDate >= dayRange.gte && p.paidDate <= dayRange.lte).reduce((a, p) => a + num(p.amount), 0), 0);
-    return { name, leads, meetings, quotes, invoices: issued.length, billed, revenue, converted };
+    const services = Object.fromEntries(svc.map((g) => [g.serviceInterested || "Not set", g._count._all]));
+    return { employeeId, name, role, leads, meetings, quotes, invoices: issued.length, billed, revenue, converted, services };
   }));
 }
 
@@ -202,3 +215,28 @@ export async function metaAdsScore(month: string, t: Targets): Promise<Score> {
 }
 
 export { SERVICE_DEPARTMENTS };
+
+// One salesperson's score, the same three parts as the team score applied to them (out of 100):
+//   Target 45      — money collected from their clients this month against their own target (set by hand, else the
+//                    team target ÷ team size), paced through the month in progress
+//   Conversion 30  — leads they won this month ÷ leads they got this month, against the conversion target
+//   Meetings 25    — meetings they logged against their share of the meetings target (team target ÷ team size), paced
+export function salesPersonScore(p: { employeeId: string; leads: number; converted: number; meetings: number; revenue: number }, month: string, t: Targets, teamSize: number) {
+  const n = Math.max(1, teamSize), share = elapsedShare(month);
+  const manual = t.sales.person?.[p.employeeId];
+  const target = manual != null ? manual : t.sales.revenue / n, due = target * share;
+  const meetTarget = Math.max(1, Math.round(t.sales.meetings / n)), meetDue = meetTarget * share;
+  const rate = p.leads ? (p.converted / p.leads) * 100 : null;
+  const parts: Part[] = [
+    { key: "target", label: "Target", w: 45, v: due ? Math.min(1, p.revenue / due) : null, detail: `${shortInr(p.revenue)} collected of ${shortInr(target)}${share < 1 ? ` · ${Math.round(share * 100)}% of the month gone` : ""}` },
+    { key: "conversion", label: "Conversion", w: 30, v: rate == null ? null : Math.min(1, rate / t.sales.conversion), detail: p.leads ? `${p.converted} won of ${p.leads} lead${p.leads === 1 ? "" : "s"} · ${Math.round(rate!)}% · target ${t.sales.conversion}%` : "No leads this month" },
+    { key: "meetings", label: "Meetings", w: 25, v: meetDue ? Math.min(1, p.meetings / meetDue) : null, detail: `${p.meetings} of ${meetTarget} logged` },
+  ];
+  return { score: weightedScore(parts), parts, target: Math.round(target), targetSetByHand: manual != null, meetTarget };
+}
+
+// Every payment received in the month, whoever the client's salesperson is (to show what isn't credited to anyone).
+export async function collectedInMonth(month: string) {
+  const r = await prisma.invoicePayment.aggregate({ where: { paidDate: { gte: monthStart(month), lte: monthEnd(month) } }, _sum: { amount: true } });
+  return Number(r._sum.amount ?? 0);
+}
