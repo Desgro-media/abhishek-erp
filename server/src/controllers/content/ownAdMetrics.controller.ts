@@ -3,7 +3,8 @@ import { prisma } from "../../db/prisma";
 import { asyncHandler } from "../../utils/asyncHandler";
 import { recordAudit } from "../../services/audit.service";
 import { ownAdMetricServiceSchema } from "../../validation/crm.schemas";
-import { SERVICE_DEPARTMENTS } from "../../services/departmentAccess";
+import { SERVICE_DEPARTMENTS, isLeadership } from "../../services/departmentAccess";
+import { deptRevenueByDay } from "../../services/scores";
 import { serializeAdMetric, parseMetricDate } from "../../services/adMetrics";
 import { sheetLeadsPerDay, sheetServices, serviceDepartments } from "../../services/leadSheet";
 
@@ -16,15 +17,18 @@ const serialize = (r: Parameters<typeof serializeAdMetric>[0] & { service: strin
 // spend lines up with the leads the sheet brings in for that service.
 const allowedServices = async () => [...new Set([...(await sheetServices()), ...SERVICE_DEPARTMENTS])];
 
-export const listOwnAdMetrics: RequestHandler = asyncHandler(async (_req, res) => {
-  const [rows, services, sheetLeads, departments] = await Promise.all([
+export const listOwnAdMetrics: RequestHandler = asyncHandler(async (req, res) => {
+  // Revenue is money — only leadership gets each department's revenue (for return on ad spend); the Content team doesn't.
+  const leader = await isLeadership(req.user!);
+  const [rows, services, sheetLeads, departments, deptRevenue] = await Promise.all([
     prisma.ownAdMetric.findMany({ orderBy: [{ date: "desc" }, { service: "asc" }] }),
     allowedServices(),
     // Counted automatically from the Meta lead sheet: per IST day per service, last ~13 months.
     sheetLeadsPerDay("400 days"),
     serviceDepartments(),
+    leader ? deptRevenueByDay(new Date(Date.now() - 400 * 86_400_000)) : Promise.resolve(null),
   ]);
-  res.json({ metrics: rows.map(serialize), services, sheetLeads, departments });
+  res.json({ metrics: rows.map(serialize), services, sheetLeads, departments, deptRevenue });
 });
 
 // Logging a date + service that already has numbers replaces them ("fix yesterday's figure"). One row per date per

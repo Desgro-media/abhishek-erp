@@ -655,9 +655,10 @@ let ownAdMetrics = [];
 let ownAdServices = [];   // services spend can be logged against: the Meta sheet's tab services first, then the ERP's
 let ownAdServiceDepts = {};   // service -> department (sheet tabs' chosen department; an ERP department maps to itself)
 let ownSheetLeads = [];   // [{day, service, n}] — leads the Meta sheet brought in, per IST day per service (automatic)
+let ownDeptRevenue = null;   // [{day, dept, amount}] — money received per department per day; leadership only (else null)
 async function loadOwnAdMetrics(){
   const d = await apiJson("/api/content/own-ad-metrics");
-  ownAdMetrics = d.metrics; ownAdServices = d.services || []; ownSheetLeads = d.sheetLeads || []; ownAdServiceDepts = d.departments || {};
+  ownAdMetrics = d.metrics; ownAdServices = d.services || []; ownSheetLeads = d.sheetLeads || []; ownAdServiceDepts = d.departments || {}; ownDeptRevenue = d.deptRevenue || null;
 }
 const NO_SERVICE_LABEL = "Not tied to a service";
 function adMetrics(c){
@@ -2740,7 +2741,7 @@ async function loadPmTracking(){ pmTrack = await apiJson(`/api/departments/pm/tr
 async function loadPmOverview(){ pmOverview = await apiJson(`/api/departments/pm/overview?month=${pmMonth}`); }
 async function loadPmMine(){ pmMine = await apiJson(`/api/departments/pm/tracking?month=${pmMonth}&mine=1`); }
 function isPmMember(u){ return !!u && !u.isClient && (u.dept===PM_DEPT || headDeptOf(u.name)===PM_DEPT); }
-function pmMonthOptions(){ const out = []; let m = TODAY.slice(0,7); for(let i=0;i<6;i++){ out.push(m); m = prevMonth(m); } return out; }
+function pmMonthOptions(){ const out = []; let m = TODAY.slice(0,7); for(let i=0;i<12;i++){ out.push(m); m = prevMonth(m); } return out; }
 function pmSetMonth(m, mine){ pmMonth = m; (mine ? loadPmMine() : Promise.all([loadPmTracking(), loadPmOverview().catch(()=>{ pmOverview = null; })])).then(render).catch(err=>toast(err.message||"Couldn't load")); }
 function pmMonthSelect(mine){ return `<select class="field-input" style="width:auto;padding:5px 8px;font-size:12px;" onchange="pmSetMonth(this.value, ${mine?'true':'false'})">${pmMonthOptions().map(m=>`<option value="${m}" ${m===pmMonth?'selected':''}>${monthLabel(m)}</option>`).join('')}</select>`; }
 function pmScoreKind(s){ return s==null ? "neutral" : s>=80 ? "pos" : s>=60 ? "warn" : "neg"; }
@@ -2895,7 +2896,7 @@ function pmScorecardPanelHTML(){
   const t = pmTrack;
   if(!t) return '';
   return `<div class="panel">
-    <div class="panel-head"><div><h3>Team scorecard · ${monthLabel(t.month)}</h3><div class="sub">Worked out from each person's clients: revenue, client satisfaction and how many rated. Hover a column for its weight.</div></div></div>
+    <div class="panel-head"><div><h3>Team scorecard · ${monthLabel(t.month)}</h3><div class="sub">Worked out from each person's clients: revenue, client satisfaction and how many rated. Hover a column for its weight. The month also sets the clients, reviews and overview below.</div></div>${pmMonthSelect(false)}</div>
     ${pmScoreRowsHTML(t, {manage:t.canManage})}
     <div class="panel-body" style="padding-top:8px;"><div class="subtext">${esc(PM_SCORE_HELP(t))}</div></div>
   </div>`;
@@ -6938,8 +6939,10 @@ function ownAdsForMonth(month){
 
 /* ===================== SOCIAL MEDIA NUMBERS + MARKETING SCORE =====================
    Once a month the marketing owner (or leadership) copies each platform's followers, reach and engagements from its
-   insights. The Marketing Score is out of 100:  Content delivered 50 · Follower growth 30 (target 3% a month) ·
-   Engagement rate 20 (target 5% of reach). A part with nothing to measure is left out and the rest re-weighted. */
+   insights. The Marketing Score is out of 100:  Content delivered 40 · Follower growth 20 (target 3% a month) ·
+   Organic leads 20 (leads with source Organic) · Organic applications 20 (typed in each month by the owner). Leads and
+   applications each have a monthly target, paced through the month in progress. A part with nothing to measure is
+   left out and the rest re-weighted. */
 const MKT_FOLLOWER_GROWTH_TARGET = 0.03, MKT_ENGAGEMENT_TARGET = 0.05;
 const SOCIAL_METRICS = [
   {k:"followers", label:"Followers", req:true}, {k:"reach", label:"Reach"}, {k:"impressions", label:"Impressions"},
@@ -6956,36 +6959,45 @@ const socialPendingNow = (month)=> { month = month || TODAY.slice(0,7); return !
 function monthEndOf(month){ const [y,m] = month.split("-").map(Number); return new Date(Date.UTC(y, m, 0)).toISOString().slice(0,10); }
 function weightedScoreOf(parts){ const live = parts.filter(p=>p.v!=null), w = live.reduce((t,p)=>t+p.w,0); return w ? Math.round(live.reduce((t,p)=>t+p.v*p.w,0)/w*100) : null; }
 // Marketing Score targets: defaults for every month, with optional per-month overrides set by leadership.
-let mktTargets = {followerGrowth:3, engagement:5, months:{}};
+let mktTargets = {followerGrowth:3, engagement:5, organicLeads:10, applications:10, months:{}};
 async function loadMktTargets(){ const r = await apiJson("/api/scores/targets"); if(r.targets && r.targets.marketing) mktTargets = r.targets.marketing; }
 // Leadership/admin and the Marketing (Content) team can set the Marketing Score targets.
 const canSetMktTargets = ()=> !!currentUser && (isLeadershipRole(currentUser) || (currentUser.roles||[]).includes('CONTENT'));
 function mktTargetsFor(month){
   const o = (mktTargets.months||{})[month] || {};
-  return { content:o.content||null, followerGrowth:(o.followerGrowth||mktTargets.followerGrowth||MKT_FOLLOWER_GROWTH_TARGET*100)/100, engagement:(o.engagement||mktTargets.engagement||MKT_ENGAGEMENT_TARGET*100)/100, custom:!!(mktTargets.months||{})[month] };
+  return { content:o.content||null, followerGrowth:(o.followerGrowth||mktTargets.followerGrowth||MKT_FOLLOWER_GROWTH_TARGET*100)/100, engagement:(o.engagement||mktTargets.engagement||MKT_ENGAGEMENT_TARGET*100)/100,
+    organicLeads:o.organicLeads||mktTargets.organicLeads||10, applications:o.applications||mktTargets.applications||10, custom:!!(mktTargets.months||{})[month] };
 }
+// Organic leads (source "Organic") and the typed-in organic applications for a month; null when not loaded / not entered.
+const mktOrganicLeadsIn = month => socialData && socialData.organicLeads ? (socialData.organicLeads[month]||0) : null;
+const mktApplicationsIn = month => socialData && socialData.applications && socialData.applications[month]!=null ? socialData.applications[month] : null;
 // Posts published in a month — counted straight from the pipeline, so moving a card to Published updates it.
 const mktPublishedIn = month => contentItems.filter(c=>c.stage==="Published" && (c.due||'').slice(0,7)===month).length;
 function marketingScore(month){
   const asOf = [TODAY, monthEndOf(month)].sort()[0], T = mktTargetsFor(month);
   const due = contentItems.filter(c=>(c.due||'').slice(0,7)===month && c.due<=asOf), done = due.filter(c=>c.stage==="Published");
   const f = socialTotal(month,'followers'), fp = socialTotal(prevMonth(month),'followers');
-  const reach = socialTotal(month,'reach'), eng = socialTotal(month,'engagements');
-  const growth = (f!=null && fp) ? (f-fp)/fp : null, er = reach ? eng/reach : null;
+  const growth = (f!=null && fp) ? (f-fp)/fp : null;
+  // Leads/applications targets are paced through the month in progress (half the month gone = half the target due).
+  const share = month===TODAY.slice(0,7) ? Number(TODAY.slice(8))/Number(monthEndOf(month).slice(8)) : 1;
+  const leads = mktOrganicLeadsIn(month), apps = mktApplicationsIn(month);
+  const paced = (n, target) => Math.min(1, n/Math.max(1e-9, target*share));
+  const ofTarget = (target) => `target ${target}${share<1?` · ${Math.round(share*100)}% of the month gone`:''}`;
   const pubAll = mktPublishedIn(month);
   const contentV = T.content ? Math.min(1, pubAll/T.content) : (due.length ? done.length/due.length : null);
   const contentDetail = T.content ? `${pubAll} of ${T.content} target published` : due.length ? `${done.length} of ${due.length} due so far published` : "nothing due yet";
   const parts = [
-    {key:"content", label:"Content delivered", w:50, v: contentV, detail: contentDetail},
-    {key:"followers", label:"Follower growth", w:30, v: growth==null ? null : Math.max(0, Math.min(1, growth/T.followerGrowth)), detail: growth==null ? "no numbers to compare" : `${growth>=0?'+':''}${(growth*100).toFixed(1)}% · target ${+(T.followerGrowth*100).toFixed(2)}%`},
-    {key:"engagement", label:"Engagement rate", w:20, v: er==null ? null : Math.min(1, er/T.engagement), detail: er==null ? "no numbers yet" : `${(er*100).toFixed(1)}% of reach · target ${+(T.engagement*100).toFixed(2)}%`},
+    {key:"content", label:"Content delivered", w:40, v: contentV, detail: contentDetail},
+    {key:"followers", label:"Follower growth", w:20, v: growth==null ? null : Math.max(0, Math.min(1, growth/T.followerGrowth)), detail: growth==null ? "no numbers to compare" : `${growth>=0?'+':''}${(growth*100).toFixed(1)}% · target ${+(T.followerGrowth*100).toFixed(2)}%`},
+    {key:"organicLeads", label:"Organic leads", w:20, v: leads==null ? null : paced(leads, T.organicLeads), detail: leads==null ? "no numbers yet" : `${leads} lead${leads===1?'':'s'} · ${ofTarget(T.organicLeads)}`},
+    {key:"applications", label:"Organic applications", w:20, v: apps==null ? null : paced(apps, T.applications), detail: apps==null ? "not entered yet" : `${apps} application${apps===1?'':'s'} · ${ofTarget(T.applications)}`},
   ];
   return {score: weightedScoreOf(parts), parts};
 }
 // Small bar under the Marketing Score title: this month's targets, with a button for leadership to change them.
 function mktTargetsBar(month){
   const T = mktTargetsFor(month);
-  return `<div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;font-size:11.5px;color:var(--ink-soft);"><span>${monthLabel(month)} targets: ${T.content?`${mktPublishedIn(month)} of ${T.content} posts published`:`${mktPublishedIn(month)} published · target = all content due`} · followers +${+(T.followerGrowth*100).toFixed(2)}% · engagement ${+(T.engagement*100).toFixed(2)}%${T.custom?' · <b>set for this month</b>':''}</span>${canSetMktTargets()?`<button class="btn btn-sm ghost" onclick="openMktTargets('${month}')">Set targets</button>`:''}</div>`;
+  return `<div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;font-size:11.5px;color:var(--ink-soft);"><span>${monthLabel(month)} targets: ${T.content?`${mktPublishedIn(month)} of ${T.content} posts published`:`${mktPublishedIn(month)} published · target = all content due`} · followers +${+(T.followerGrowth*100).toFixed(2)}% · ${T.organicLeads} organic leads · ${T.applications} applications${T.custom?' · <b>set for this month</b>':''}</span>${canSetMktTargets()?`<button class="btn btn-sm ghost" onclick="openMktTargets('${month}')">Set targets</button>`:''}</div>`;
 }
 function openMktTargets(month){
   if(!canSetMktTargets()) return;
@@ -6998,18 +7010,19 @@ function openMktTargets(month){
       <div><label class="field-label">Posts to publish this month (target)</label><input class="field-input" type="number" min="1" step="1" name="content" value="${o.content||''}" placeholder="Blank = all content due this month"></div>
       <div class="field-row">
         <div><label class="field-label">Follower growth target (%)</label><input class="field-input" type="number" min="0.1" max="100" step="0.1" name="followerGrowth" value="${+(T.followerGrowth*100).toFixed(2)}" required></div>
-        <div><label class="field-label">Engagement target (% of reach)</label><input class="field-input" type="number" min="0.1" max="100" step="0.1" name="engagement" value="${+(T.engagement*100).toFixed(2)}" required></div>
+        <div><label class="field-label">Organic leads target</label><input class="field-input" type="number" min="1" step="1" name="organicLeads" value="${T.organicLeads}" required></div>
+        <div><label class="field-label">Organic applications target</label><input class="field-input" type="number" min="1" step="1" name="applications" value="${T.applications}" required></div>
       </div>
-      <label style="display:flex;gap:8px;align-items:center;font-size:12.5px;"><input type="checkbox" name="asDefault"> Also use the follower and engagement targets as the default for every month</label>
+      <label style="display:flex;gap:8px;align-items:center;font-size:12.5px;"><input type="checkbox" name="asDefault"> Also use the follower, leads and applications targets as the default for every month</label>
     </div>
     <div class="modal-foot"><div>${o && Object.keys(o).length?`<button type="button" class="btn ghost" style="color:var(--neg);" id="mkt-reset">Reset this month</button>`:''}</div><div style="display:flex;gap:8px;"><button type="button" class="btn ghost" onclick="closeModal()">Cancel</button><button type="submit" class="btn primary">Save targets</button></div></div>
     </form>`);
   const save = async body => { try{ await apiJson("/api/scores/targets", {method:"PUT", headers:{"Content-Type":"application/json"}, body:JSON.stringify(body)}); await loadMktTargets(); toast("Marketing targets saved"); closeModal(); render(); }catch(err){ toast(err.message || "Couldn't save the targets"); } };
   document.getElementById("f-mkt-targets").addEventListener("submit", ev=>{
     ev.preventDefault(); const f = new FormData(ev.target), c = Number(f.get("content"));
-    const entry = { followerGrowth:Number(f.get("followerGrowth")), engagement:Number(f.get("engagement")) }; if(c>0) entry.content = Math.round(c);
+    const entry = { followerGrowth:Number(f.get("followerGrowth")), organicLeads:Math.round(Number(f.get("organicLeads"))), applications:Math.round(Number(f.get("applications"))) }; if(c>0) entry.content = Math.round(c);
     const m = { months:{[month]:entry} };
-    if(f.get("asDefault")){ m.followerGrowth = entry.followerGrowth; m.engagement = entry.engagement; }
+    if(f.get("asDefault")){ m.followerGrowth = entry.followerGrowth; m.organicLeads = entry.organicLeads; m.applications = entry.applications; }
     save({marketing:m});
   });
   const r = document.getElementById("mkt-reset"); if(r) r.addEventListener("click", ()=>save({marketing:{months:{[month]:null}}}));
@@ -7053,6 +7066,7 @@ function openSocialUpdate(month){
             ${SOCIAL_METRICS.map(m=>`<div><label class="field-label" for="soc-${pl}-${m.k}">${m.label}${m.req?' *':''}</label><input class="field-input" type="text" inputmode="text" autocomplete="off" placeholder="e.g. 16.22k" id="soc-${pl}-${m.k}" name="${pl}-${m.k}" value="${a&&a[m.k]!=null?a[m.k]:''}"><div class="subtext">${pm}: ${b&&b[m.k]!=null?b[m.k].toLocaleString('en-IN'):'—'}</div></div>`).join('')}
           </div>
         </fieldset>`; }).join('')}
+      <div><label class="field-label" for="soc-apps">Organic applications this month</label><input class="field-input" type="number" min="0" step="1" id="soc-apps" name="applications" style="max-width:200px;" value="${mktApplicationsIn(month)!=null?mktApplicationsIn(month):''}" placeholder="e.g. 12"><div class="subtext">Counts toward the Marketing Score. Organic leads are counted automatically from Sales → Leads (source Organic): <b>${mktOrganicLeadsIn(month)??0}</b> so far.</div></div>
       <div><label class="field-label" for="soc-note">What the insights say (optional)</label><textarea class="field-input" id="soc-note" name="note" rows="3" placeholder="What worked, what didn't, what we change next month">${note?esc(note.text):''}</textarea></div>
     </div>
     <div class="modal-foot"><div></div><div style="display:flex;gap:8px;"><button type="button" class="btn ghost" onclick="closeModal()">Cancel</button><button type="submit" class="btn primary">Save</button></div></div>
@@ -7070,9 +7084,11 @@ function openSocialUpdate(month){
       if(v.followers==null){ toast(`${pl}: add the followers number`); return; }
       stats.push({ platform:pl, followers:v.followers, reach:v.reach||0, engagements:v.engagements||0, impressions:v.impressions, profileVisits:v.profileVisits, linkClicks:v.linkClicks });
     }
-    if(!stats.length){ toast("Fill in at least one platform"); return; }
+    const appsRaw = String(f.get('applications')||'').trim(), applications = appsRaw==='' ? null : Math.round(Number(appsRaw));
+    if(applications!=null && !(applications>=0)){ toast("Applications must be a number"); return; }
+    if(!stats.length && applications==null){ toast("Fill in at least one platform or the applications"); return; }
     try{
-      await apiJson(`/api/scores/social/${month}`, { method:"PUT", headers:{"Content-Type":"application/json"}, body: JSON.stringify({ stats, note:(f.get('note')||'').trim() }) });
+      await apiJson(`/api/scores/social/${month}`, { method:"PUT", headers:{"Content-Type":"application/json"}, body: JSON.stringify({ stats, note:(f.get('note')||'').trim(), applications }) });
       await Promise.all([loadSocial(), loadSocialStatus().catch(()=>{})]);
       toast("Followers & insights saved for "+monthLabel(month)); closeModal(); render();
     }catch(err){ toast(err.message || "Couldn't save the numbers"); }
@@ -7142,7 +7158,7 @@ function mktOverview(){
     <svg class="icon" style="width:15px;height:15px"><use href="#i-sliders"/></svg>
     <div><b>Internal marketing.</b> This tracks DesGro Media's own brand content and ad campaigns — not client work, which lives under Clients. Leads and quotes are under Sales.</div>
   </div>
-  ${monthScorePanelHTML(`Marketing Score · ${monthLabel(month)}`, `Content, followers and engagement · vs ${P}`, marketingScore(month), marketingScore(prev), P, mktTargetsBar(month))}
+  ${monthScorePanelHTML(`Marketing Score · ${monthLabel(month)}`, `Content, followers, organic leads and applications · vs ${P}`, marketingScore(month), marketingScore(prev), P, mktTargetsBar(month))}
   ${metaAdsScorePanelHTML()}
 
   <div class="panel">
@@ -7290,7 +7306,7 @@ function mktContent(){
   return `
   ${mktMonthBar(true)}
   <div class="banner"><svg class="icon" style="width:15px;height:15px"><use href="#i-sliders"/></svg><div><b>Sample data.</b> Drag a card between columns, or use the stage dropdown on each card — both update the same record.</div></div>
-  ${monthScorePanelHTML(`Marketing Score · ${monthLabel(scoreMonth)}`, `Content, followers and engagement · vs ${scoreP}`, marketingScore(scoreMonth), marketingScore(scorePrev), scoreP, mktTargetsBar(scoreMonth))}
+  ${monthScorePanelHTML(`Marketing Score · ${monthLabel(scoreMonth)}`, `Content, followers, organic leads and applications · vs ${scoreP}`, marketingScore(scoreMonth), marketingScore(scorePrev), scoreP, mktTargetsBar(scoreMonth))}
   <div class="kpi-grid">
     <div class="kpi-card"><div class="kpi-top"><span class="kpi-label">Active Content</span><div class="kpi-badge"><svg class="icon" style="width:15px;height:15px"><use href="#i-board"/></svg></div></div><div class="kpi-value mono" id="kpi-active">0</div><div class="kpi-sub">not yet published</div></div>
     <div class="kpi-card"><div class="kpi-top"><span class="kpi-label">In Production</span><div class="kpi-badge"><svg class="icon" style="width:15px;height:15px"><use href="#i-edit"/></svg></div></div><div class="kpi-value mono" id="kpi-production">0</div><div class="kpi-sub">scripting, production, edit + graphic</div></div>
@@ -8350,9 +8366,21 @@ function ownAdsByServiceHTML(){
   const sub = (g, k) => g.subs[k] || (g.subs[k] = {key:k, leads:0, spend:0, entry:null, ids:[]});
   ownSheetLeads.filter(r=>inRange(r.day)).forEach(r=>{ const [gk, sk] = keys(r.day, r.service); const g = grp(gk); g.leads += r.n; sub(g, sk).leads += r.n; });
   ownAdMetrics.filter(m=>inRange(m.date)).forEach(m=>{ const [gk, sk] = keys(m.date, m.service||""); const g = grp(gk); g.spend += m.spend; const x = sub(g, sk); x.spend += m.spend; x.ids.push(m.id); if(!byDept && !byMonth) x.entry = m; });
+  // Return on ad spend per department (leadership only): the department's share of payments received ÷ its ad spend.
+  // Department view: per department row. Month view: per department under each month, and the month's total.
+  const showRoas = !!ownDeptRevenue && (byDept || byMonth);
+  if(showRoas){
+    Object.values(groups).forEach(g=>{ g.revenue = 0; Object.values(g.subs).forEach(x=>{ x.revenue = 0; }); });
+    ownDeptRevenue.filter(r=>inRange(r.day)).forEach(r=>{
+      if(byDept){ const g = groups[r.dept]; if(g) g.revenue += r.amount; }
+      else { const g = groups[r.day.slice(0,7)], x = g && g.subs[r.dept]; if(x){ x.revenue += r.amount; g.revenue += r.amount; } }
+    });
+  }
   const list = Object.values(groups).sort(byDay || byMonth ? (a,b)=>b.key.localeCompare(a.key) : byDept ? (a,b)=>(!a.key)-(!b.key) || b.spend-a.spend || b.leads-a.leads : (a,b)=>b.leads-a.leads || b.spend-a.spend);
   window._metaSvcKeys = list.map(g=>g.key);   // row index -> key, so onclick never has to quote a service name
-  const tot = list.reduce((t,g)=>({leads:t.leads+g.leads, spend:t.spend+g.spend}), {leads:0, spend:0});
+  const tot = list.reduce((t,g)=>({leads:t.leads+g.leads, spend:t.spend+g.spend, revenue:t.revenue+(g.revenue||0)}), {leads:0, spend:0, revenue:0});
+  const roasCells = (x, sub) => !showRoas ? '' : (sub && byDept) ? '<td></td><td></td>'
+    : `<td class="num mono">${money(x.revenue||0)}</td><td class="num mono">${x.spend>0 && x.revenue>0 ? `<b class="${x.revenue/x.spend>=1?'pos':'neg'}">${(x.revenue/x.spend).toFixed(1)}x</b>` : '<span class="faint">—</span>'}</td>`;
   const money = v => v>0 ? inr(v) : '<span class="faint">—</span>';
   const cpl = (spend, leads) => spend>0 && leads>0 ? inr(Math.round(spend/leads)) : '<span class="faint">—</span>';
   const svcName = s => s ? esc(s) : `<span class="faint">${NO_SERVICE_LABEL}</span>`;
@@ -8381,7 +8409,7 @@ function ownAdsByServiceHTML(){
     : `<div style="display:flex;justify-content:flex-end;"><button class="btn btn-sm ghost" onclick="addMetaRowSpend(${window._metaAddKeys.push({date, service})-1})" title="Add spend for this day">${ico('plus')}</button></div>`;
   const subRows = g => Object.values(g.subs).sort(byDay ? (a,b)=>b.leads-a.leads : byDept || byMonth ? (a,b)=>(!a.key)-(!b.key) || b.spend-a.spend || b.leads-a.leads : (a,b)=>b.key.localeCompare(a.key)).map(s=>`<tr style="background:var(--surface-sunk);">
       <td style="padding-left:32px;">${subLabel(s.key)}${s.entry&&s.entry.note?`<div class="subtext" style="max-width:280px;white-space:normal;">${esc(s.entry.note)}</div>`:''}</td>
-      <td class="num mono">${s.leads}</td><td class="num mono">${money(s.spend)}</td><td class="num mono">${cpl(s.spend, s.leads)}</td><td>${byDept || byMonth ? sumActions(s, g.key) : actions(s.entry, byDay?g.key:s.key, byDay?s.key:g.key)}</td></tr>`).join('');
+      <td class="num mono">${s.leads}</td><td class="num mono">${money(s.spend)}</td><td class="num mono">${cpl(s.spend, s.leads)}</td>${roasCells(s, true)}<td>${byDept || byMonth ? sumActions(s, g.key) : actions(s.entry, byDay?g.key:s.key, byDay?s.key:g.key)}</td></tr>`).join('');
   const share = g => byDept && tot.spend>0 && g.spend>0 ? ` <span class="faint" style="font-weight:500;">${Math.round(g.spend/tot.spend*100)}%</span>` : '';
   const dates = [...ownSheetLeads.map(r=>r.day), ...ownAdMetrics.map(m=>m.date)];
   return `<div class="panel">
@@ -8393,12 +8421,12 @@ function ownAdsByServiceHTML(){
         <button class="btn btn-sm primary" onclick="openLogOwnAdMetric()">${ico('plus')}Log spend</button>
       </div>
     </div>
-    ${list.length ? `<div class="table-wrap"><table class="data"><thead><tr><th>${byDay?'Date':byMonth?'Month':byDept?'Department':'Service'}</th><th class="num">Leads</th><th class="num">Spend</th><th class="num">Cost per lead</th><th style="width:80px;"></th></tr></thead>
+    ${list.length ? `<div class="table-wrap"><table class="data"><thead><tr><th>${byDay?'Date':byMonth?'Month':byDept?'Department':'Service'}</th><th class="num">Leads</th><th class="num">Spend</th><th class="num">Cost per lead</th>${showRoas?'<th class="num" title="Department share of payments received in the period">Revenue</th><th class="num" title="Return on ad spend: revenue ÷ ad spend">ROAS</th>':''}<th style="width:80px;"></th></tr></thead>
       <tbody>${list.map((g,i)=>{ const open = !!metaSvcOpen[g.key]; return `<tr style="cursor:pointer;" onclick="toggleMetaSvc(${i})">
         <td style="font-weight:700;"><span class="faint" style="display:inline-block;width:16px;">${open?'▾':'▸'}</span>${label(g.key)}</td>
-        <td class="num mono" style="font-weight:700;">${g.leads}</td><td class="num mono">${money(g.spend)}${share(g)}</td><td class="num mono">${cpl(g.spend, g.leads)}</td><td></td></tr>
+        <td class="num mono" style="font-weight:700;">${g.leads}</td><td class="num mono">${money(g.spend)}${share(g)}</td><td class="num mono">${cpl(g.spend, g.leads)}</td>${roasCells(g)}<td></td></tr>
         ${open?subRows(g):''}`; }).join('')}
-        <tr style="font-weight:800;"><td>Total</td><td class="num mono">${tot.leads}</td><td class="num mono">${money(tot.spend)}</td><td class="num mono">${cpl(tot.spend, tot.leads)}</td><td></td></tr>
+        <tr style="font-weight:800;"><td>Total</td><td class="num mono">${tot.leads}</td><td class="num mono">${money(tot.spend)}</td><td class="num mono">${cpl(tot.spend, tot.leads)}</td>${roasCells(tot)}<td></td></tr>
       </tbody></table></div>${(byDept && groups[""]) || (byMonth && list.some(g=>g.subs[""])) ? `<div class="panel-body" style="padding-top:8px;"><div class="subtext">“No department set” holds services whose Meta sheet tab has no department yet — set it in Marketing → Leads → Meta sheet.</div></div>` : ''}` : `<div class="panel-body"><div class="empty">No leads or spend in this period.</div></div>`}
   </div>`;
 }
