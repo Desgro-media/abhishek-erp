@@ -5233,7 +5233,7 @@ function statusKind(s){
 function attendanceLabel(s){ return {present:"Present",late:"Late",half:"Half Day",absent:"Absent",notin:"Not checked in",leave:"On Leave",wfh:"Work From Home",wfhp:"Partially Paid WFH",unpaid:"Unpaid Leave"}[s]; }
 
 /* ===================== HR SCORE =====================
-   Out of 100:  Programs run 40 (each of the 3 program types run, or still scheduled) · Feedback rating 25 · Feedback
+   Out of 100:  Programs run 40 (PROGRAMS_PER_MONTH programs of any type, run or still scheduled) · Feedback rating 25 · Feedback
    response rate 10 · Requests handled on time 15 (leave / advance / withdrawal decided, or under 2 days old) ·
    Complaints picked up 10. A part with nothing to measure is left out and the rest re-weighted. */
 function hrMonthScore(month){
@@ -5249,11 +5249,13 @@ function hrMonthScore(month){
   ];
   const onTime = reqs.filter(r=>r.status!=="Pending" || r.d>=addDays(asOf,-2)).length;
   const comps = complaints.filter(c=>(c.submitted||'').slice(0,7)===month || (c.status==="New" && (c.submitted||'')<=mEnd));
-  const typeOk = PROGRAM_TYPES.map(t=>({t, ok: progs.some(p=>p.type===t && (p.status==="Completed" || p.date>asOf)), overdue: progs.filter(p=>p.type===t && p.status!=="Completed" && p.date<=asOf).length}));
-  const okCount = typeOk.filter(x=>x.ok).length, overdueCount = typeOk.reduce((t,x)=>t+x.overdue,0);
+  // Any PROGRAMS_PER_MONTH programs count, whatever their type: run, or planned for a date still to come.
+  const okCount = progs.filter(p=>p.status==="Completed" || p.date>asOf).length;
+  const overdueCount = progs.filter(p=>p.status!=="Completed" && p.date<=asOf).length;
+  const missing = Math.max(0, PROGRAMS_PER_MONTH-okCount);
   const avg = ratings.length ? ratings.reduce((a,b)=>a+b,0)/ratings.length : null;
   const parts = [
-    {key:"programs", label:"Programs run", w:40, v: okCount/PROGRAM_TYPES.length, detail:`${okCount} of ${PROGRAM_TYPES.length} types run or on schedule${overdueCount?` · ${overdueCount} not run on its date`:''}${okCount<PROGRAM_TYPES.length?` · missing ${typeOk.filter(x=>!x.ok).map(x=>x.t.toLowerCase()).join(', ')}`:''}`},
+    {key:"programs", label:"Programs run", w:40, v: Math.min(1, okCount/PROGRAMS_PER_MONTH), detail:`${okCount} of ${PROGRAMS_PER_MONTH} programs run or on schedule${overdueCount?` · ${overdueCount} not run on its date`:''}${missing?` · add ${missing} more, any type`:''}`},
     {key:"feedback", label:"Feedback rating", w:25, v: avg==null ? null : avg/5, detail: avg==null ? "no feedback yet" : `${avg.toFixed(1)} / 5 average`},
     {key:"response", label:"Feedback response rate", w:10, v: att ? Math.min(1, resp/att) : null, detail: att ? `${resp} of ${att} attendees replied` : "—"},
     {key:"requests", label:"Requests handled on time", w:15, v: reqs.length ? onTime/reqs.length : null, detail: reqs.length ? `${onTime} of ${reqs.length} decided or under 2 days old` : "no requests this month"},
