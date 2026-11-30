@@ -22,6 +22,10 @@ export interface Targets {
     followerGrowth: number; engagement: number; organicLeads: number; applications: number;
     months: Record<string, { content?: number; followerGrowth?: number; engagement?: number; organicLeads?: number; applications?: number }>;
   };
+  // Performance Marketing (set by its head or leadership): client growth (% a month; null = the shared deptClientGrowth),
+  // the average rating that earns full marks, the share of clients that should rate (%), and revenue targets set by hand
+  // per person (employee id → ₹ a month; anyone not listed gets department target × their clients ÷ all clients).
+  pm: { growth: number | null; rating: number; coverage: number; person: Record<string, number> };
 }
 export const DEFAULT_TARGETS: Targets = {
   deptRevenue: { "Marketing Consultation": 100000, "Web Development": 75000, "Production": 50000, "Graphic Design": 50000, "Performance Marketing": 75000 },
@@ -29,6 +33,7 @@ export const DEFAULT_TARGETS: Targets = {
   sales: { revenue: 300000, conversion: 20, meetings: 20 },
   meta: { roas: 5, cpl: 250, conv: 5 },
   marketing: { followerGrowth: 3, engagement: 5, organicLeads: 10, applications: 10, months: {} },
+  pm: { growth: null, rating: 5, coverage: 100, person: {} },
 };
 
 export async function getTargets(): Promise<Targets> {
@@ -40,6 +45,7 @@ export async function getTargets(): Promise<Targets> {
     sales: { ...DEFAULT_TARGETS.sales, ...(t.sales ?? {}) },
     meta: { ...DEFAULT_TARGETS.meta, ...(t.meta ?? {}) },
     marketing: { ...DEFAULT_TARGETS.marketing, ...(t.marketing ?? {}), months: { ...(t.marketing?.months ?? {}) } },
+    pm: { ...DEFAULT_TARGETS.pm, ...(t.pm ?? {}), person: { ...(t.pm?.person ?? {}) } },
   };
 }
 
@@ -103,13 +109,17 @@ export async function deptClientScore(dept: string, month: string, t: Targets): 
   const prev = prevMonthOf(month), Ps = new Date(`${prev}-01T00:00:00Z`).toLocaleString("en-US", { month: "short", timeZone: "UTC" });
   const [now, was, rev, fb] = await Promise.all([liveClientCount(dept, month), liveClientCount(dept, prev), deptRevenueCollected(dept, month), prisma.clientFeedback.findMany({ where: { dept, month }, select: { rating: true } })]);
   const avg = fb.length ? fb.reduce((s, f) => s + f.rating, 0) / fb.length : null;
-  const goal = was * (1 + t.deptClientGrowth / 100);
+  // Performance Marketing has its own growth, rating and coverage targets; every other department uses the shared ones.
+  const isPm = dept === "Performance Marketing";
+  const growthT = isPm && t.pm.growth != null ? t.pm.growth : t.deptClientGrowth;
+  const rateT = isPm ? t.pm.rating : 5, covT = isPm ? t.pm.coverage : 100;
+  const goal = was * (1 + growthT / 100);
   const growthV = now || was ? (was ? Math.min(1, now / goal) : 1) : null;
   const target = t.deptRevenue[dept] ?? 0, share = elapsedShare(month), due = target * share;
   const parts: Part[] = [
-    { key: "growth", label: "Client growth", w: 25, v: growthV, detail: now || was ? `${now} client${now === 1 ? "" : "s"} vs ${was} in ${Ps}${now > was ? ` · +${now - was}` : now < was ? ` · lost ${was - now}` : " · no change"} · target +${t.deptClientGrowth}%` : "no clients either month" },
-    { key: "satisfaction", label: "Client satisfaction", w: 30, v: avg == null ? null : (avg - 1) / 4, detail: fb.length ? `${avg!.toFixed(1)} ★ average from ${fb.length} client${fb.length === 1 ? "" : "s"}` : "no client feedback yet" },
-    { key: "feedback", label: "Feedback coverage", w: 15, v: now ? Math.min(1, fb.length / now) : null, detail: now ? `${fb.length} of ${now} clients gave feedback` : "no clients this month" },
+    { key: "growth", label: "Client growth", w: 25, v: growthV, detail: now || was ? `${now} client${now === 1 ? "" : "s"} vs ${was} in ${Ps}${now > was ? ` · +${now - was}` : now < was ? ` · lost ${was - now}` : " · no change"} · target +${growthT}%` : "no clients either month" },
+    { key: "satisfaction", label: "Client satisfaction", w: 30, v: avg == null ? null : Math.max(0, Math.min(1, (avg - 1) / (rateT - 1))), detail: fb.length ? `${avg!.toFixed(1)} ★ average from ${fb.length} client${fb.length === 1 ? "" : "s"}${isPm ? ` · target ${rateT} ★` : ""}` : "no client feedback yet" },
+    { key: "feedback", label: "Feedback coverage", w: 15, v: now ? Math.min(1, fb.length / now / (covT / 100)) : null, detail: now ? `${fb.length} of ${now} clients gave feedback${isPm ? ` · target ${covT}%` : ""}` : "no clients this month" },
     { key: "revenue", label: "Department revenue", w: 30, v: due ? Math.min(1, rev / due) : null, detail: !target ? "no revenue target set" : `${shortInr(rev)} received of ${shortInr(target)} target${share < 1 ? ` · ${Math.round(share * 100)}% of the month gone` : ""}` },
   ];
   return { score: weightedScore(parts), parts, month };

@@ -28,8 +28,15 @@ const targetsSchema = z.object({
       organicLeads: z.number().int().min(1).max(100000).optional(), applications: z.number().int().min(1).max(100000).optional(),
     })),
   }),
+  pm: z.object({
+    growth: z.number().min(0).max(100).nullable(),
+    rating: z.number().min(1.5).max(5),
+    coverage: z.number().min(1).max(100),
+    person: z.record(z.string().uuid(), z.number().min(0).max(1e9).finite()),
+  }),
 });
 // Leadership only. A partial body keeps the other targets as they are.
+export { targetsSchema };
 export const setScoreTargets: RequestHandler = asyncHandler(async (req, res) => {
   // Leadership can change every target; the Marketing (Content) team can change the Marketing Score targets only.
   if (!(await isLeadership(req.user!))) {
@@ -43,7 +50,7 @@ export const setScoreTargets: RequestHandler = asyncHandler(async (req, res) => 
     const clean = Object.fromEntries(Object.entries(v ?? {}).filter(([, x]) => x != null && x !== ""));
     if (Object.keys(clean).length) mkt.months[m] = clean; else delete mkt.months[m];
   }
-  const merged = { ...cur, ...(req.body ?? {}), deptRevenue: { ...cur.deptRevenue, ...(req.body?.deptRevenue ?? {}) }, sales: { ...cur.sales, ...(req.body?.sales ?? {}) }, meta: { ...cur.meta, ...(req.body?.meta ?? {}) }, marketing: mkt };
+  const merged = { ...cur, ...(req.body ?? {}), deptRevenue: { ...cur.deptRevenue, ...(req.body?.deptRevenue ?? {}) }, sales: { ...cur.sales, ...(req.body?.sales ?? {}) }, meta: { ...cur.meta, ...(req.body?.meta ?? {}) }, marketing: mkt, pm: { ...cur.pm, ...(req.body?.pm ?? {}) } };
   const parsed = targetsSchema.safeParse(merged);
   if (!parsed.success) return res.status(400).json({ error: "Invalid targets", details: parsed.error.flatten().fieldErrors });
   await prisma.scoreSettings.upsert({ where: { id: 1 }, create: { id: 1, targets: parsed.data, updatedBy: req.user!.name }, update: { targets: parsed.data, updatedBy: req.user!.name } });

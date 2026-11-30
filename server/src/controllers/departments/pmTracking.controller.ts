@@ -5,7 +5,8 @@ import { asyncHandler } from "../../utils/asyncHandler";
 import { recordAudit } from "../../services/audit.service";
 import { isLeadership, headedDepartments, ledDepartments } from "../../services/departmentAccess";
 import { handlersFor, revenueByClient, sumMoney, type Money } from "../../services/clientAssignments";
-import { getTargets, elapsedShare } from "../../services/scores";
+import { getTargets, elapsedShare, deptClientScore, prevMonthOf } from "../../services/scores";
+import { targetsSchema } from "./scores.controller";
 
 /* Performance Marketing tracking: every client the team runs ads for (who runs it, budget, spend, leads, cost per lead
    against its target, campaign status, last meeting, days the numbers weren't logged) and a monthly score per person.
@@ -99,8 +100,10 @@ export async function pmTracking(month: string, onlyEmployeeId: string | null, o
   });
   const onLeave = (empId: string | null, d: string) => !!empId && leaves.some((l) => l.employeeId === empId && ymd(l.fromDate) <= d && d <= ymd(l.toDate));
   const adjustments = await prisma.pmScoreAdjustment.findMany({ where: { employeeId: { in: ids }, month } });
-  // The department's revenue target (Score targets), shared out by clients handled and paced through the current month.
-  const deptTarget = (await getTargets()).deptRevenue[PM] ?? 0, paced = elapsedShare(month);
+  // The department's revenue target (Score targets), shared out by clients handled — unless the head set a person's target
+  // by hand — and paced through the current month.
+  const targets = await getTargets();
+  const deptTarget = targets.deptRevenue[PM] ?? 0, paced = elapsedShare(month);
   const inr = (n: number) => "₹" + Math.round(n).toLocaleString("en-IN");
 
   const rows = clients.map((c) => {
@@ -135,7 +138,8 @@ export async function pmTracking(month: string, onlyEmployeeId: string | null, o
     const mine = rows.filter((r) => r.owner?.id === e.id);
     const ratings = mine.filter((r) => r.rating != null).map((r) => r.rating as number);
     const avg = ratings.length ? ratings.reduce((s, x) => s + x, 0) / ratings.length : null;
-    const target = all.length ? (deptTarget * mine.length) / all.length : 0, due = target * paced;
+    const manual = targets.pm.person[e.id];
+    const target = manual != null ? manual : all.length ? (deptTarget * mine.length) / all.length : 0, due = target * paced;
     const got = mine.reduce((s, r) => s + (revenueAll.get(r.id)?.collected ?? 0), 0);
     const parts = {
       revenue: due > 0 ? { value: Math.min(1, got / due), detail: opts.money ? `${inr(got)} of ${inr(target)}${paced < 1 ? " · paced" : ""}` : `${Math.round((100 * got) / due)}% of target` } : null,
@@ -151,6 +155,7 @@ export async function pmTracking(month: string, onlyEmployeeId: string | null, o
       employeeId: e.id, id: e.employeeCode, name: e.name, role: e.role, clients: mine.length,
       parts: Object.fromEntries(Object.entries(parts).map(([k, p]) => [k, p ? { pct: Math.round(p.value * 100), detail: p.detail } : null])),
       revenue: revenue ? sumMoney(mine.map((r) => r.revenue as Money)) : null,
+      target: opts.money ? Math.round(target) : null, targetSetByHand: manual != null,
       rating: ratings.length ? round2(ratings.reduce((s, x) => s + x, 0) / ratings.length) : null,
       auto, adjustment: adj ? { points: adj.points, reason: adj.reason, by: adj.updatedBy, at: ymd(adj.updatedAt) } : null, score,
     };
@@ -171,12 +176,25 @@ export const getPmTracking: RequestHandler = asyncHandler(async (req, res) => {
   const month = (req.query.month as string) || istToday().slice(0, 7);
   if (!monthRe.test(month)) return res.status(400).json({ error: "month must be YYYY-MM" });
   const a = await accessOf(req.user!);
-  const mineOnly = !a.seeAll || req.query.mine === "1";
+  // ?employee=<id>: leadership, the head and team leads open one person's own view (what that person sees under My Score).
+  const other = typeof req.query.employee === "string" && req.query.employee ? req.query.employee : null;
+  if (other && !a.seeAll) return res.status(403).json({ error: "Only the Performance Marketing head, team leads or leadership can open someone else's view" });
+  const mineOnly = !other && (!a.seeAll || req.query.mine === "1");
   if (!a.seeAll && !a.member) return res.status(403).json({ error: "Forbidden — Performance Marketing only" });
   if (mineOnly && !req.user!.employeeId) return res.status(403).json({ error: "Your login isn't linked to an employee" });
-  const data = await pmTracking(month, mineOnly ? req.user!.employeeId : null, { money: a.money && !mineOnly });
-  const team = mineOnly ? [] : await prisma.employee.findMany({ where: { dept: PM, employmentStatus: { not: "LEFT" } }, select: { id: true, name: true }, orderBy: { name: "asc" } });
-  res.json({ ...data, mine: mineOnly, canManage: a.manage && !mineOnly, canSeeMoney: a.money && !mineOnly, me: req.user!.employeeId, team, statuses: CAMPAIGN_STATUSES, weights: WEIGHTS, adjustLimit: ADJUST_LIMIT });
+  const person = other ?? (mineOnly ? req.user!.employeeId : null);
+  // Everyone sees the money for their own clients; for someone else's view or the whole team, leadership and the head only.
+  const money = mineOnly || a.money;
+  const data = await pmTracking(month, person, { money });
+  if (other && !data.scorecard.length) return res.status(404).json({ error: "Employee not found" });
+  const team = person ? [] : await prisma.employee.findMany({ where: { dept: PM, employmentStatus: { not: "LEFT" } }, select: { id: true, name: true }, orderBy: { name: "asc" } });
+  // One person's view: their score for the two months before, for "score over time".
+  const history = person ? await Promise.all([prevMonthOf(prevMonthOf(month)), prevMonthOf(month)].map(async (m) => ({ month: m, score: (await pmTracking(m, person)).scorecard[0]?.score ?? null }))) : null;
+  // The whole team: the department score for this month and the one before, and the targets behind it.
+  const t = await getTargets();
+  const deptScore = person ? null : { now: await deptClientScore(PM, month, t), prev: await deptClientScore(PM, prevMonthOf(month), t) };
+  const targets = person ? null : { revenue: t.deptRevenue[PM] ?? 0, growth: t.pm.growth ?? t.deptClientGrowth, growthShared: t.pm.growth == null, sharedGrowth: t.deptClientGrowth, rating: t.pm.rating, coverage: t.pm.coverage, person: a.money ? t.pm.person : {} };
+  res.json({ ...data, mine: mineOnly, person, history, deptScore, targets, canManage: a.manage && !person, canSeeMoney: money, me: req.user!.employeeId, team, statuses: CAMPAIGN_STATUSES, weights: WEIGHTS, adjustLimit: ADJUST_LIMIT });
 });
 
 const clientBody = z.object({
@@ -239,6 +257,7 @@ export const getPmOverview: RequestHandler = asyncHandler(async (req, res) => {
   if (!monthRe.test(month)) return res.status(400).json({ error: "month must be YYYY-MM" });
   const a = await accessOf(req.user!);
   if (!a.seeAll) return res.status(403).json({ error: "Forbidden — Performance Marketing head, team leads or leadership" });
+  const tg = await getTargets();
   const months: string[] = [];
   for (let i = 5; i >= 0; i--) { const [y, m] = month.split("-").map(Number); months.push(new Date(Date.UTC(y, m - 1 - i, 1)).toISOString().slice(0, 7)); }
   const out = [];
@@ -248,9 +267,35 @@ export const getPmOverview: RequestHandler = asyncHandler(async (req, res) => {
     out.push({
       month: m, clients: t.clients.length, revenue: t.totals.revenue, spend: t.totals.spend, leads: t.totals.leads,
       rating: t.totals.rating, reviews: t.totals.reviews,
+      deptScore: (await deptClientScore(PM, m, tg)).score,
       teamScore: scored.length ? Math.round(scored.reduce((s, x) => s + (x.score as number), 0) / scored.length) : null,
       people: t.scorecard.map((s) => ({ employeeId: s.employeeId, name: s.name, score: s.score, clients: s.clients, collected: s.revenue?.collected ?? null })),
     });
   }
   res.json({ months: out, canSeeMoney: a.money });
+});
+
+const pmTargetsBody = z.object({
+  revenue: z.number().min(0).max(1e10).finite(),
+  growth: z.number().min(0).max(100).nullable(),
+  rating: z.number().min(1.5).max(5),
+  coverage: z.number().min(1).max(100),
+  person: z.record(z.string().uuid(), z.number().min(0).max(1e9).finite()),
+});
+// PUT /api/departments/pm/targets — the head or leadership: department revenue target, client growth (null = the shared
+// target every department uses), rating and coverage targets, and revenue targets set by hand per person (left out = auto).
+export const setPmTargets: RequestHandler = asyncHandler(async (req, res) => {
+  const a = await accessOf(req.user!);
+  if (!a.manage) return res.status(403).json({ error: "Only the Performance Marketing head or leadership can set these targets" });
+  const parsed = pmTargetsBody.safeParse(req.body);
+  if (!parsed.success) return res.status(400).json({ error: "Invalid targets", details: parsed.error.flatten().fieldErrors });
+  const b = parsed.data;
+  const ids = Object.keys(b.person);
+  if (ids.length && (await prisma.employee.count({ where: { id: { in: ids } } })) !== ids.length) return res.status(400).json({ error: "One of those people wasn't found" });
+  const cur = await getTargets();
+  const merged = targetsSchema.safeParse({ ...cur, deptRevenue: { ...cur.deptRevenue, [PM]: b.revenue }, pm: { growth: b.growth, rating: b.rating, coverage: b.coverage, person: b.person } });
+  if (!merged.success) return res.status(400).json({ error: "Invalid targets" });
+  await prisma.scoreSettings.upsert({ where: { id: 1 }, create: { id: 1, targets: merged.data, updatedBy: req.user!.name }, update: { targets: merged.data, updatedBy: req.user!.name } });
+  await recordAudit({ userId: req.user!.sub, action: "PM_TARGETS_SET", entityType: "ScoreSettings", entityId: "1", beforeData: { revenue: cur.deptRevenue[PM], ...cur.pm }, afterData: b, ipAddress: req.ip, userAgent: req.headers["user-agent"] ?? null });
+  res.json({ ok: true });
 });

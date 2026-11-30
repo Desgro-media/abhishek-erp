@@ -2680,6 +2680,7 @@ function deptPage(d){
   const ps = head ? planScore(d, s.month) : null, psP = head ? planScore(d, prevMonth(s.month)) : null;
   const attLabel = id => { const a = attendanceToday[id]; if(a) return attendanceLabel(a.status); const m = s.team.find(e=>e.id===id); return m && m.today ? attendanceLabel(ATTENDANCE_FROM_API[m.today]) : null; };
   const showToday = s.team.some(e=>attendanceToday[e.id] || e.today);
+  if(d===PM_DEPT) return pmDeptPageHTML(s, `${head && isLeadershipRole(currentUser) ? `<button class="btn btn-sm ghost" onclick="setSub('workspace','plans')">Action plans</button>` : (head && currentUser.name===head ? `<button class="btn btn-sm ghost" onclick="setSub('workspace','plan')">My action plan</button>` : '')}${isLeadershipRole(currentUser)?`<button class="btn btn-sm ghost" onclick="openAssignDeptHead('${esc(d)}')">${head?'Change head':'Assign head'}</button><button class="btn btn-sm ghost" onclick="openAssignDeptTeamLeads('${esc(d)}')">Team leads</button>`:''}`);
   const header = `<div class="panel" style="padding:16px 18px;display:flex;flex-wrap:wrap;gap:18px;align-items:center;justify-content:space-between;">
     <div style="display:flex;align-items:center;gap:12px;"><div class="mini-avatar" style="width:40px;height:40px;font-size:13px;">${head?initials(head):'—'}</div><div><div class="kpi-label">Department head</div><div style="font-weight:800;font-size:14px;">${head?esc(head):'Not assigned'}</div></div></div>
     <div><div class="kpi-label">Team leads</div><div style="font-weight:700;font-size:13px;">${(s.teamLeads||[]).length?(s.teamLeads).map(esc).join(', '):'<span class="faint">None</span>'}</div></div>
@@ -2726,7 +2727,7 @@ function deptPage(d){
       <div class="kpi-card"><div class="kpi-label">Received</div><div class="kpi-value mono" style="color:var(--pos);">${inr(rev.collected)}</div><div class="kpi-sub">payments this month</div></div>
       <div class="kpi-card hero"><div class="kpi-label">Outstanding</div><div class="kpi-value mono">${inr(rev.outstanding)}</div><div class="kpi-sub">still to collect</div></div>
     </div></div></div>` : '';
-  return `${header}${d===PM_DEPT?pmScorecardPanelHTML():''}${deptScorePanel(d)}${insights}${d===PM_DEPT?pmDeptPanelsHTML():''}${revenuePanel}${s.service && d!==PM_DEPT?`<div class="grid-2" style="align-items:start;">${clientsPanel}${feedbackPanel}</div>`:''}${SERVICE_BOARDS[d]?deptBoardPanelHTML(d):''}${teamPanel}`;
+  return `${header}${deptScorePanel(d)}${insights}${revenuePanel}${s.service?`<div class="grid-2" style="align-items:start;">${clientsPanel}${feedbackPanel}</div>`:''}${SERVICE_BOARDS[d]?deptBoardPanelHTML(d):''}${teamPanel}`;
 }
 
 /* ===================== PERFORMANCE MARKETING TRACKING =====================
@@ -2742,179 +2743,315 @@ async function loadPmOverview(){ pmOverview = await apiJson(`/api/departments/pm
 async function loadPmMine(){ pmMine = await apiJson(`/api/departments/pm/tracking?month=${pmMonth}&mine=1`); }
 function isPmMember(u){ return !!u && !u.isClient && (u.dept===PM_DEPT || headDeptOf(u.name)===PM_DEPT); }
 function pmMonthOptions(){ const out = []; let m = TODAY.slice(0,7); for(let i=0;i<12;i++){ out.push(m); m = prevMonth(m); } return out; }
-function pmSetMonth(m, mine){ pmMonth = m; (mine ? loadPmMine() : Promise.all([loadPmTracking(), loadPmOverview().catch(()=>{ pmOverview = null; })])).then(render).catch(err=>toast(err.message||"Couldn't load")); }
+function pmSetMonth(m, mine){ pmMonth = m; (mine ? loadPmMine() : Promise.all([loadPmTracking(), loadPmOverview().catch(()=>{ pmOverview = null; }), loadPmPerson()])).then(render).catch(err=>toast(err.message||"Couldn't load")); }
 function pmMonthSelect(mine){ return `<select class="field-input" style="width:auto;padding:5px 8px;font-size:12px;" onchange="pmSetMonth(this.value, ${mine?'true':'false'})">${pmMonthOptions().map(m=>`<option value="${m}" ${m===pmMonth?'selected':''}>${monthLabel(m)}</option>`).join('')}</select>`; }
 function pmScoreKind(s){ return s==null ? "neutral" : s>=80 ? "pos" : s>=60 ? "warn" : "neg"; }
-const PM_STATUS_KIND = {Running:"pos", Learning:"blue", Paused:"warn", Stopped:"neg"};
+// ---- Performance Marketing department page and each person's own view (from the prototype) ----
+let pmFilter = 'All';           // the person (employee id) the department's client list is filtered to
+let pmViewId = null, pmPerson = null; // a head or leadership looking at one person's own view
+async function loadPmPerson(){ pmPerson = pmViewId ? await apiJson(`/api/departments/pm/tracking?month=${pmMonth}&employee=${pmViewId}`) : null; }
+function pmOpenPerson(id){ pmViewId = id; pmPerson = null; render(); window.scrollTo(0,0); loadPmPerson().then(render).catch(err=>{ pmViewId = null; toast(err.message||"Couldn't load"); render(); }); }
+function pmClosePerson(){ pmViewId = null; pmPerson = null; render(); }
+function pmSetFilter(id){ pmFilter = pmFilter===id ? 'All' : id; render(); }
 
-function pmClientsTableHTML(t, opts){
-  opts = opts || {};
-  const rows = t.clients;
-  if(!rows.length) return `<div class="empty">${opts.mine?'No clients assigned to you yet.':'No active Performance Marketing clients.'}</div>`;
-  return `<div class="table-wrap"><table class="data"><thead><tr><th>Client</th>${opts.mine?'':'<th>Handled by</th>'}${t.canSeeMoney?'<th class="num">Revenue</th>':''}<th>Budget</th><th class="num">Spend</th><th class="num">Leads</th><th class="num">Cost per lead</th><th>Campaign</th><th>Rating</th><th>Last meeting</th><th>Numbers</th>${opts.manage?'<th></th>':''}</tr></thead><tbody>${rows.map(c=>{
-    const cur = c.currency, miss = c.missingDays.length;
-    const cplCell = c.cpl==null ? '<span class="faint">—</span>' : `<span class="${c.cplOk===false?'neg':c.cplOk?'pos':''}" style="font-weight:700;">${adMoney(c.cpl, cur)}</span>`;
-    const numbers = c.access!=="GRANTED" ? `<span class="faint" style="font-size:11.5px;">No ad access${c.access?' ('+esc(c.access.toLowerCase())+')':''}</span>`
-      : !c.daysDue ? '<span class="faint">—</span>'
-      : miss ? `<span title="Missing: ${esc(c.missingDays.map(fmtDateShort).join(', '))}">${pill(miss+' day'+(miss===1?'':'s')+' missing','neg')}</span>`
-      : pill(c.daysOnTime===c.daysDue?'All logged':'Logged, '+(c.daysDue-c.daysOnTime)+' late', c.daysOnTime===c.daysDue?'pos':'warn');
-    return `<tr class="row-click" ${clientById(c.id)?`onclick="goToClient('${c.id}')"`:''}>
-      <td><div style="font-weight:700;">${esc(c.name)}</div><div class="subtext">${c.platform?esc(c.platform):''}${c.accountManager?(c.platform?' · ':'')+'AM '+esc(c.accountManager):''}</div></td>
-      ${opts.mine?'':`<td style="white-space:nowrap;">${handledByHTML(c.owner)}</td>`}
-      ${t.canSeeMoney?`<td class="num" style="white-space:nowrap;">${pmRevenueCell(c.revenue)}</td>`:''}
-      <td style="font-size:12.5px;">${c.budget?esc(c.budget):'<span class="faint">—</span>'}</td>
-      <td class="num mono">${c.spend?adMoney(c.spend, cur):'—'}</td>
-      <td class="num mono">${c.leads||'—'}</td>
-      <td class="num mono" style="white-space:nowrap;">${cplCell}<div class="subtext">${c.targetCpl!=null?'target '+adMoney(c.targetCpl, cur):'no target'}</div></td>
-      <td>${c.campaignStatus?pill(c.campaignStatus, PM_STATUS_KIND[c.campaignStatus]||'neutral'):'<span class="faint">—</span>'}</td>
-      <td style="white-space:nowrap;">${c.rating!=null?`${starBarHTML(c.rating, 10)} <b class="mono" style="font-size:12px;">${c.rating}</b>`:'<span class="faint" style="font-size:11.5px;">not rated</span>'}</td>
-      <td style="white-space:nowrap;font-size:12.5px;">${c.lastMeeting?fmtDateShort(c.lastMeeting):'<span class="faint">None</span>'}</td>
-      <td>${numbers}</td>
-      ${opts.manage?`<td class="num"><button class="btn btn-sm ghost" onclick="event.stopPropagation();openPmClient('${c.id}')"><svg class="icon" style="width:12px;height:12px"><use href="#i-edit"/></svg>Edit</button></td>`:''}
-    </tr>`; }).join('')}</tbody></table></div>`;
+const pmNoBill = c => !!c.revenue && !c.revenue.billed && !c.revenue.collected && !c.revenue.outstanding;
+const pmMetThisMonth = (c, month) => !!c.lastMeeting && c.lastMeeting.slice(0,7)===month;
+// Clients whose names look like the same business typed twice (e.g. "Cased image" / "Casedimage.in", "KEDS COLLAGE" / "keds").
+function pmDuplicates(clients){
+  const norm = n => String(n||'').toLowerCase().replace(/\.(in|com|co|org|net)\b/g,'').replace(/[^a-z0-9]/g,'');
+  const ns = clients.map(c=>({c, n:norm(c.name)})), groups = [], ids = new Set();
+  ns.forEach((a,i)=>ns.slice(i+1).forEach(b=>{
+    if(a.n.length<4 || b.n.length<4 || !(a.n===b.n || a.n.startsWith(b.n) || b.n.startsWith(a.n))) return;
+    ids.add(a.c.id); ids.add(b.c.id); groups.push([a.c.name, b.c.name]);
+  }));
+  return {ids, groups};
 }
-
-function pmScoreRowsHTML(t, opts){
-  opts = opts || {};
-  if(!t.scorecard.length) return `<div class="empty">No one in Performance Marketing.</div>`;
-  return `<div class="table-wrap"><table class="data"><thead><tr><th>Person</th><th class="num">Clients</th>${PM_PARTS.map(([k,l])=>`<th class="num" title="${t.weights[k]}% of the score">${l} <span class="faint" style="font-weight:600;">${t.weights[k]}%</span></th>`).join('')}<th class="num">Adjustment</th><th class="num">Score</th>${opts.manage?'<th></th>':''}</tr></thead><tbody>${t.scorecard.map(s=>`<tr>
-    <td><div style="font-weight:700;">${esc(s.name)}</div><div class="subtext">${esc(s.role||'')}</div></td>
-    <td class="num mono">${s.clients||'—'}</td>
-    ${PM_PARTS.map(([k])=>{ const p = s.parts[k]; return `<td class="num">${p?`<b class="mono">${p.pct}%</b><div class="subtext">${esc(p.detail)}</div>`:'<span class="faint">—</span>'}</td>`; }).join('')}
-    <td class="num">${s.adjustment?`<b class="mono ${s.adjustment.points>0?'pos':'neg'}">${s.adjustment.points>0?'+':''}${s.adjustment.points}</b><div class="subtext" title="${esc(s.adjustment.reason)} — ${esc(s.adjustment.by)}" style="max-width:160px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;margin-left:auto;">${esc(s.adjustment.reason)}</div>`:'<span class="faint">—</span>'}</td>
-    <td class="num">${s.score!=null?`<span class="pill ${pmScoreKind(s.score)}" style="font-size:13px;font-weight:800;">${s.score}</span>`:'<span class="faint" style="font-size:11.5px;">No data</span>'}</td>
-    ${opts.manage?`<td class="num">${s.employeeId===t.me && !isLeadershipRole(currentUser)?'':`<button class="btn btn-sm ghost" onclick="openPmAdjust('${s.employeeId}')">Adjust</button>`}</td>`:''}
-  </tr>`).join('')}</tbody></table></div>`;
-}
-
-const PM_SCORE_HELP = t => `Revenue: money received this month from the person's clients (the Performance Marketing share of each invoice) against their share of the department revenue target in Score targets — target × their clients ÷ all clients, paced through the current month, up to 100%. Client satisfaction: the average client rating this month, 5★ = 100%. Clients who rated: how many of their clients gave a rating this month. A part with nothing to measure is left out. The head can add or take off up to ${t.adjustLimit} points with a reason.`;
-
-function pmRevenueCell(r){
-  if(!r) return '<span class="faint">—</span>';
-  if(!r.collected && !r.billed && !r.outstanding) return '<span class="faint">—</span>';
-  return `${r.collected?`<b class="mono" style="color:var(--pos);">${inr(r.collected)}</b>`:'<span class="mono faint">₹0</span>'}<div class="subtext">${r.billed?'billed '+inr(r.billed):''}${r.billed&&r.outstanding?' · ':''}${r.outstanding?`<span class="neg">${inr(r.outstanding)} due</span>`:''}</div>`;
-}
-
-// Six months up to the selected one: revenue, ad results, client rating and team score, plus each person's score per month.
-function pmOverviewHTML(){
-  const o = pmOverview; if(!o || !o.months) return '';
-  const ms = o.months, cur = ms[ms.length-1], prev = ms[ms.length-2];
-  const money = o.canSeeMoney;
-  const maxRev = Math.max(1, ...ms.map(m=>m.revenue?m.revenue.collected:0));
-  const bar = (v, max, color) => `<div style="height:6px;border-radius:3px;background:var(--surface-sunk);margin-top:4px;"><div style="height:6px;border-radius:3px;width:${Math.round(100*(v||0)/max)}%;background:var(--${color});"></div></div>`;
-  const kpi = (label, now, was, fmt, sub, opts) => `<div class="kpi-card"><div class="kpi-label">${label}</div><div class="kpi-value mono">${now==null?'—':fmt(now)}</div><div class="kpi-sub">${now!=null&&was!=null?deltaHTML(now, was, opts||{})+' <span class="faint">vs '+monthLabel(prev.month).split(' ')[0]+'</span>':esc(sub||'')}</div></div>`;
-  const people = [...new Map(ms.flatMap(m=>m.people).map(p=>[p.employeeId, p.name])).entries()];
-  return `<div class="panel">
-    <div class="panel-head"><div><h3>Performance overview</h3><div class="sub">Revenue, client satisfaction and team performance — the last six months up to ${monthLabel(cur.month)}</div></div></div>
-    <div class="panel-body" style="padding-bottom:0;"><div class="kpi-grid" style="margin:0;">
-      ${money?kpi("Revenue received", cur.revenue.collected, prev.revenue.collected, inr):''}
-      ${money?`<div class="kpi-card"><div class="kpi-label">Still to collect</div><div class="kpi-value mono" ${cur.revenue.outstanding?'style="color:var(--neg);"':''}>${inr(cur.revenue.outstanding)}</div><div class="kpi-sub">across Performance Marketing invoices</div></div>`:''}
-      ${kpi("Client rating", cur.rating, prev.rating, v=>v+' ★', cur.reviews+' review'+(cur.reviews===1?'':'s'))}
-      ${kpi("Team score", cur.teamScore, prev.teamScore, v=>v, 'no one scored yet')}
-      ${kpi("Leads", cur.leads||null, prev.leads||null, v=>v, 'none logged')}
-    </div></div>
-    <div class="table-wrap" style="margin-top:12px;"><table class="data"><thead><tr><th>Month</th><th class="num">Clients</th>${money?'<th style="min-width:150px;">Revenue received</th><th class="num">Billed</th>':''}<th class="num">Leads</th><th class="num">Client rating</th><th class="num">Team score</th></tr></thead><tbody>${ms.slice().reverse().map(m=>`<tr ${m.month===cur.month?'style="font-weight:700;"':''}>
-      <td>${monthLabel(m.month)}</td><td class="num mono">${m.clients}</td>
-      ${money?`<td><span class="mono">${inr(m.revenue.collected)}</span>${bar(m.revenue.collected, maxRev, 'pos')}</td><td class="num mono">${m.revenue.billed?inr(m.revenue.billed):'—'}</td>`:''}
-      <td class="num mono">${m.leads||'—'}</td>
-      <td class="num">${m.rating!=null?`<b class="mono">${m.rating}</b> <span class="faint" style="font-size:11px;">(${m.reviews})</span>`:'<span class="faint">—</span>'}</td>
-      <td class="num">${m.teamScore!=null?`<span class="pill ${pmScoreKind(m.teamScore)}">${m.teamScore}</span>`:'<span class="faint">—</span>'}</td>
-    </tr>`).join('')}</tbody></table></div>
-    ${people.length?`<div class="table-wrap"><table class="data"><thead><tr><th>Score by person</th>${ms.map(m=>`<th class="num">${monthLabel(m.month).split(' ')[0]}</th>`).join('')}</tr></thead><tbody>${people.map(([id,name])=>`<tr><td style="font-weight:700;">${esc(name)}</td>${ms.map(m=>{ const p = m.people.find(x=>x.employeeId===id); return `<td class="num">${p&&p.score!=null?`<span class="pill ${pmScoreKind(p.score)}">${p.score}</span>`:'<span class="faint">—</span>'}</td>`; }).join('')}</tr>`).join('')}</tbody></table></div>`:''}
+const pmMoneyCell = (r, k) => !r ? '<span class="faint">—</span>' : k==='outstanding' ? (r.outstanding?`<span class="neg mono" style="font-weight:700;">${inr(r.outstanding)}</span>`:'<span class="faint">—</span>') : (pmNoBill({revenue:r})?'<span class="faint">—</span>':`<span class="mono">${inr(r.collected)}</span>`);
+const pmStars = r => r==null ? '<span class="faint">—</span>' : `<b class="mono">${(+r).toFixed(1)}</b> ★`;
+const pmMeetCell = (c, month) => c.lastMeeting ? `<span ${pmMetThisMonth(c, month)?'':'class="faint"'}>${fmtDateShort(c.lastMeeting)}</span>` : '<span class="faint">None</span>';
+// A score ring with last month beside it, and the parts as bars.
+function pmScoreHeadHTML(score, prevScore, prevLabel, parts){
+  const d = score!=null && prevScore!=null ? score-prevScore : null;
+  return `<div style="display:flex;gap:22px;align-items:center;flex-wrap:wrap;margin-top:14px;">
+    <div style="display:flex;flex-direction:column;align-items:center;gap:4px;">${scoreRingHTML(score, 104)}<div style="font-size:11.5px;color:var(--ink-soft);">${prevScore==null?`${prevLabel}: no data`:`${prevLabel} ${prevScore} ${d==null||d===0?'':`<b style="color:${d>0?'var(--pos)':'var(--neg)'};">${d>0?'▲':'▼'}${Math.abs(d)}</b>`}`}</div></div>
+    <div style="flex:1;min-width:240px;display:grid;grid-template-columns:repeat(auto-fit,minmax(190px,1fr));gap:12px;">${parts.map(p=>`<div style="${p.off?'opacity:.5;':''}">
+      <div style="display:flex;justify-content:space-between;gap:8px;font-size:12px;color:var(--ink-soft);"><span>${esc(p.label)}</span><b class="mono" style="color:var(--ink);">${p.mark}</b></div>
+      <div class="bar-track" style="height:6px;margin-top:5px;"><div class="bar-fill" style="width:${Math.round((p.v||0)*100)}%;background:${scoreTone(p.v)};"></div></div>
+      <div class="subtext">${esc(p.detail)}</div></div>`).join('')}</div>
   </div>`;
 }
 
-// Each person and, under them, every client they run: what the client brought in and how its ads and ratings went.
-function pmByPersonHTML(t){
-  const groups = t.scorecard.map(p=>({p, rows:t.clients.filter(c=>c.owner&&c.owner.id===p.employeeId)}));
-  const none = t.clients.filter(c=>!c.owner);
-  const money = t.canSeeMoney;
-  const clientRow = c => { const miss = c.missingDays.length; return `<tr class="row-click" ${clientById(c.id)?`onclick="goToClient('${c.id}')"`:''}>
-    <td style="padding-left:26px;"><span style="font-weight:600;">${esc(c.name)}</span>${c.owner&&c.owner.auto?` <span class="faint" style="font-size:11px;">· ${c.owner.from==='am'?'account manager':'from tasks'}</span>`:''}</td>
-    ${money?`<td class="num" style="white-space:nowrap;">${pmRevenueCell(c.revenue)}</td>`:''}
-    <td class="num mono">${c.spend?adMoney(c.spend, c.currency):'—'}</td><td class="num mono">${c.leads||'—'}</td>
-    <td class="num mono">${c.cpl==null?'<span class="faint">—</span>':`<span class="${c.cplOk===false?'neg':c.cplOk?'pos':''}">${adMoney(c.cpl, c.currency)}</span>`}</td>
-    <td class="num">${c.access!=="GRANTED"?'<span class="faint" style="font-size:11px;">no access</span>':c.daysDue?`<span class="mono ${miss?'neg':''}">${c.daysOnTime}/${c.daysDue}</span>`:'<span class="faint">—</span>'}</td>
-    <td class="num" style="white-space:nowrap;">${c.rating!=null?`${starBarHTML(c.rating, 10)} <b class="mono" style="font-size:12px;">${c.rating}</b>`:'<span class="faint" style="font-size:11px;">not rated</span>'}</td>
-    <td></td></tr>`; };
-  const cols = 7 + (money?1:0);
-  return `<div class="panel">
-    <div class="panel-head"><div><h3>Work by person · ${monthLabel(t.month)}</h3><div class="sub">Each person's clients — ${money?'revenue, ':''}ad results, numbers logged on time and client rating — totalled on their row</div></div></div>
-    <div class="table-wrap"><table class="data"><thead><tr><th>Person / client</th>${money?'<th class="num">Revenue</th>':''}<th class="num">Spend</th><th class="num">Leads</th><th class="num">Cost per lead</th><th class="num">Days logged on time</th><th class="num">Rating</th><th class="num">Score</th></tr></thead><tbody>
-    ${groups.map(({p, rows})=>{ const due = rows.reduce((a,c)=>a+c.daysDue,0), ok = rows.reduce((a,c)=>a+c.daysOnTime,0), leads = rows.reduce((a,c)=>a+c.leads,0);
-      return `<tr style="background:var(--surface-sunk);">
-        <td><b>${esc(p.name)}</b> <span class="faint" style="font-size:11.5px;">· ${rows.length} client${rows.length===1?'':'s'}</span></td>
-        ${money?`<td class="num" style="white-space:nowrap;">${pmRevenueCell(p.revenue)}</td>`:''}
-        <td class="num faint">—</td><td class="num mono"><b>${leads||'—'}</b></td><td class="num faint">—</td>
-        <td class="num mono">${due?`<b>${Math.round(100*ok/due)}%</b>`:'<span class="faint">—</span>'}</td>
-        <td class="num">${p.rating!=null?`<b class="mono">${p.rating} ★</b>`:'<span class="faint">—</span>'}</td>
-        <td class="num">${p.score!=null?`<span class="pill ${pmScoreKind(p.score)}">${p.score}</span>`:'<span class="faint" style="font-size:11px;">No data</span>'}</td></tr>
-        ${rows.map(clientRow).join('') || `<tr><td colspan="${cols}" style="padding-left:26px;"><span class="faint" style="font-size:12px;">No clients</span></td></tr>`}`; }).join('')}
-    ${none.length?`<tr style="background:var(--surface-sunk);"><td colspan="${cols}"><b class="neg">Not assigned</b> <span class="faint" style="font-size:11.5px;">· ${none.length} client${none.length===1?'':'s'} — no one set, no account manager on staff and no tasks to go by</span></td></tr>${none.map(clientRow).join('')}`:''}
-    </tbody></table></div>
-  </div>`;
-}
+function pmDeptPageHTML(s, actions){
+  if(pmViewId) return pmPersonPageHTML();
+  const t = pmTrack;
+  if(!t) return `<div class="empty">Loading Performance Marketing…</div>`;
+  const money = t.canSeeMoney, M = monthLabel(t.month), P = monthLabel(prevMonth(t.month)).split(' ')[0];
+  const ms = pmOverview && pmOverview.months ? pmOverview.months : [], prevM = ms.length>1 ? ms[ms.length-2] : null;
+  const T = t.targets, dup = pmDuplicates(t.clients);
+  const ratedN = t.clients.filter(c=>c.rating!=null).length;
+  const people = t.scorecard;
+  const clientsOf = id => t.clients.filter(c=>c.owner && c.owner.id===id);
 
-// This month's Performance Marketing reviews, and the clients still to be asked.
-function pmReviewsHTML(t){
-  const rated = new Set(t.reviews.map(r=>r.clientId)), pending = t.clients.filter(c=>!rated.has(c.id));
-  return `<div class="panel">
-    <div class="panel-head"><div><h3>Client reviews · ${monthLabel(t.month)}</h3><div class="sub">${t.reviews.length} review${t.reviews.length===1?'':'s'}${t.totals.rating!=null?` · average ${t.totals.rating} ★`:''} · ${pending.length} client${pending.length===1?'':'s'} not rated yet</div></div></div>
-    <div class="panel-body" style="display:flex;flex-direction:column;gap:10px;">
-      ${t.reviews.map(f=>`<div style="padding:10px 12px;border-radius:10px;background:var(--surface-sunk);"><div style="display:flex;justify-content:space-between;gap:8px;flex-wrap:wrap;"><b style="font-size:12.5px;">${esc(f.client)}${f.handledBy?` <span class="faint" style="font-weight:600;">· handled by ${esc(f.handledBy)}</span>`:''}</b>${starBarHTML(f.rating, 11)}</div>${f.comment?`<div style="font-size:12.5px;margin-top:4px;line-height:1.5;">“${esc(f.comment)}”</div>`:''}<div class="subtext" style="margin-top:4px;">${fmtDateShort(f.date)} · ${esc(f.via)}${f.by&&!/^Logged by/.test(f.via)?' · '+esc(f.by):''}</div></div>`).join('') || '<div class="empty">No reviews this month yet.</div>'}
-      ${pending.length && t.month===TODAY.slice(0,7)?`<div><div class="kpi-label" style="margin:4px 0 8px;">Not rated yet</div><div style="display:flex;flex-direction:column;gap:6px;">${pending.map(c=>`<div style="display:flex;justify-content:space-between;align-items:center;gap:8px;padding:6px 10px;border:1px solid var(--line);border-radius:8px;"><span style="font-size:12.5px;"><b>${esc(c.name)}</b>${c.owner?` <span class="faint">· ${esc(c.owner.name)}</span>`:''}</span><span style="display:flex;gap:6px;"><button class="btn btn-sm ghost" onclick="pmLogReview('${c.id}')">Log review</button><button class="btn btn-sm ghost" onclick="openClientFeedbackLink('${c.id}')"><svg class="icon" style="width:12px;height:12px"><use href="#i-link"/></svg>Ask</button></span></div>`).join('')}</div></div>`:''}
+  // 1. Header: who, month, targets and the department score.
+  const sc = t.deptScore;
+  const parts = sc ? sc.now.parts.map(p=>({label:p.label, v:p.v, off:p.v==null, mark:p.v==null?'n/a':Math.round(p.v*p.w)+'/'+p.w, detail:p.detail})) : [];
+  const header = `<div class="panel" style="padding:18px;">
+    <div style="display:flex;flex-wrap:wrap;gap:12px;align-items:center;justify-content:space-between;">
+      <div><h2 style="margin:0;font-size:20px;">${esc(PM_DEPT)}</h2><div class="subtext">Head: ${s.head?esc(s.head):'not assigned'} · ${s.team.length} ${s.team.length===1?'person':'people'} · ${t.clients.length} client${t.clients.length===1?'':'s'}</div></div>
+      <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;">${pmMonthSelect(false)}${t.canManage?`<button class="btn btn-sm primary" onclick="pmOpenTargets()">Set targets</button>`:''}${actions}</div>
     </div>
+    ${T?`<div class="subtext" style="margin-top:8px;">Targets: ${shortInr(T.revenue)} revenue · +${T.growth}% clients · ${T.rating}★ rating · ${T.coverage}% of clients rating</div>`:''}
+    ${sc?pmScoreHeadHTML(sc.now.score, sc.prev.score, P, parts):''}
   </div>`;
-}
-async function pmLogReview(clientId){
-  try{ await loadClientFeedback(clientId); }catch(err){ toast(err.message || "Couldn't load"); return; }
-  const d = clientFeedbackData[clientId];
-  if(!d || !d.canLog){ toast("Only the client's account manager or leadership can log a review — send them the link instead"); return; }
-  openClientFeedback(clientId);
+
+  // 2. Numbers, each shown once.
+  const col = t.totals.revenue ? t.totals.revenue.collected : null;
+  const kpi = (label, val, sub) => `<div class="kpi-card"><div class="kpi-label">${label}</div><div class="kpi-value mono">${val}</div><div class="kpi-sub">${sub}</div></div>`;
+  const vs = (now, was, fmt) => prevM && was!=null ? ` · ${deltaHTML(now, was, fmt?{fmt}:{})} <span class="faint">vs ${P}</span>` : '';
+  const kpis = `<div class="kpi-grid">
+    ${money?kpi('Collected', inr(col), `${T&&T.revenue?`of ${shortInr(T.revenue)} target (${Math.round(100*col/T.revenue)}%)`:'no target set'}${vs(col, prevM&&prevM.revenue?prevM.revenue.collected:null, shortInr)}`):''}
+    ${kpi('Clients', t.clients.length, `active in ${M.split(' ')[0]}${vs(t.clients.length, prevM?prevM.clients:null)}`)}
+    ${kpi('Client rating', t.totals.rating==null?'—':t.totals.rating.toFixed(1)+' ★', `${ratedN} of ${t.clients.length} rated`)}
+  </div>`;
+
+  // 3. Needs attention — worked out from the clients.
+  const att = [];
+  const noAccess = t.clients.filter(c=>c.access!=="GRANTED");
+  if(noAccess.length) att.push(['', `No ad account access for ${noAccess.length===t.clients.length?'any client':noAccess.length+' client'+(noAccess.length===1?'':'s')}`, `${noAccess.length} of ${t.clients.length} show "No ad access". Their daily spend and leads aren't tracked.`]);
+  const unassigned = t.clients.filter(c=>!c.owner);
+  if(unassigned.length) att.push(['', `${unassigned.length} client${unassigned.length===1?'':'s'} not assigned`, unassigned.map(c=>c.name).join(', ')+' — no one running their ads.']);
+  if(money) t.clients.filter(c=>c.spend>0 && pmNoBill(c)).sort((a,b)=>b.spend-a.spend).slice(0,2).forEach(c=>att.push(['', `${c.name}: ${adMoney(c.spend, c.currency)} spend, ₹0 collected`, 'Ads running, no invoice raised this month.']));
+  if(money) people.forEach(p=>{ const r = p.revenue; if(!r || r.collected || !r.outstanding) return; const cs = clientsOf(p.employeeId), rated = cs.filter(c=>c.rating!=null);
+    att.push(['', `${p.name}: ₹0 collected, ${shortInr(r.outstanding)} due`, `${cs.length} client${cs.length===1?'':'s'}, ${rated.length} rating${rated.length===1?'':'s'}${rated.length?' ('+rated.map(c=>`${c.rating}★ ${c.name}`).join(', ')+')':''}.`]); });
+  const low = t.clients.filter(c=>c.rating!=null && c.rating<3);
+  if(low.length) att.push(['', `${low.length} low rating${low.length===1?'':'s'}`, low.map(c=>`${c.name} (${c.rating}★)`).join(' · ')]);
+  const noMeet = t.clients.filter(c=>!pmMetThisMonth(c, t.month));
+  if(noMeet.length) att.push(['amb', `${noMeet.length} of ${t.clients.length} clients: no meeting logged in ${M.split(' ')[0]}`, noMeet.length===t.clients.length?'None this month.':'Met: '+t.clients.filter(c=>pmMetThisMonth(c, t.month)).map(c=>`${c.name} (${fmtDateShort(c.lastMeeting)})`).join(', ')+'.']);
+  const missing = t.clients.filter(c=>c.missingDays.length);
+  if(missing.length) att.push(['amb', `Daily numbers missing for ${missing.length} client${missing.length===1?'':'s'}`, missing.map(c=>`${c.name} (${c.missingDays.length} day${c.missingDays.length===1?'':'s'})`).join(' · ')]);
+  if(dup.groups.length) att.push(['amb', 'Possible duplicate clients', dup.groups.map(g=>g.join(' / ')).join(' · ')]);
+  const attention = `<div class="panel"><div class="panel-head"><div><h3>Needs attention</h3><div class="sub">${att.length?att.length+' thing'+(att.length===1?'':'s')+' to look at in '+M:'Nothing stands out this month'}</div></div></div>
+    ${att.length?`<div class="panel-body" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:10px;">${att.map(([k,b,x])=>`<div style="border-left:4px solid var(--${k?'warn':'neg'});background:var(--surface-sunk);border-radius:8px;padding:10px 12px;"><b style="display:block;font-size:13px;">${esc(b)}</b><span style="font-size:12px;color:var(--ink-soft);">${esc(x)}</span></div>`).join('')}</div>`:''}</div>`;
+
+  // 4. Team: score, money against their target share, ratings and the last three months.
+  const last3 = ms.slice(-3);
+  const spark = id => { const v = last3.map(m=>{ const p = m.people.find(x=>x.employeeId===id); return p ? p.score : null; }); if(v.every(x=>x==null)) return '<span class="faint">—</span>';
+    return `<span style="display:inline-flex;gap:3px;align-items:flex-end;height:22px;vertical-align:middle;">${v.map((h,i)=>`<i style="display:block;width:7px;border-radius:2px;height:${Math.max(2,Math.round((h||0)/100*22))}px;background:${i===v.length-1?'var(--brand)':'var(--line)'};" title="${h??'—'}"></i>`).join('')}</span> <span class="faint" style="font-size:11px;">${v.map(h=>h??'–').join(' · ')}</span>`; };
+  const teamRows = people.map(p=>{ const cs = clientsOf(p.employeeId), rated = cs.filter(c=>c.rating!=null), r = p.revenue;
+    const pct = p.target ? Math.round(100*(r?r.collected:0)/p.target) : null;
+    return `<tr class="row-click" ${pmFilter===p.employeeId?'style="background:var(--surface-sunk);"':''} onclick="pmSetFilter('${p.employeeId}')">
+      <td><div style="font-weight:700;">${esc(p.name)}</div><div class="subtext">${esc(p.role||'')}</div></td>
+      <td class="num mono">${cs.length||'<span class="faint">0</span>'}</td>
+      ${money?`<td class="num">${cs.length&&r?`<span class="mono">${inr(r.collected)}</span>${r.outstanding?`<div class="subtext neg">${inr(r.outstanding)} due</div>`:''}`:'<span class="faint">—</span>'}</td>
+      <td class="num">${p.target?`<span class="mono">${inr(p.target)}</span> <span class="faint">(${pct}%)</span>${p.targetSetByHand?'<div class="subtext">set by hand</div>':''}`:'<span class="faint">—</span>'}</td>`:''}
+      <td class="num">${pmStars(p.rating)}</td>
+      <td class="num">${cs.length?`${rated.length} of ${cs.length}`:'<span class="faint">—</span>'}</td>
+      <td class="num">${p.score!=null?`<span class="pill ${pmScoreKind(p.score)}" style="font-weight:800;">${p.score}</span>`:'<span class="faint" style="font-size:11.5px;">No data</span>'}${p.adjustment?`<div class="subtext ${p.adjustment.points>0?'pos':'neg'}" title="${esc(p.adjustment.reason)} — ${esc(p.adjustment.by)}">${p.adjustment.points>0?'+':''}${p.adjustment.points} adjusted</div>`:''}</td>
+      <td class="num" style="white-space:nowrap;">${spark(p.employeeId)}</td>
+      <td class="num" style="white-space:nowrap;"><button class="btn btn-sm ghost" onclick="event.stopPropagation();pmOpenPerson('${p.employeeId}')">View</button>${t.canManage&&!(p.employeeId===t.me&&!isLeadershipRole(currentUser))?` <button class="btn btn-sm ghost" onclick="event.stopPropagation();openPmAdjust('${p.employeeId}')">Adjust</button>`:''}</td>
+    </tr>`; }).join('');
+  const team = `<div class="panel">
+    <div class="panel-head"><div><h3>Team</h3><div class="sub">Click a person to filter the client list · View opens what they see under My Score</div></div></div>
+    <div class="table-wrap"><table class="data"><thead><tr><th>Person</th><th class="num">Clients</th>${money?'<th class="num">Collected</th><th class="num">Target share</th>':''}<th class="num">Rating</th><th class="num">Rated</th><th class="num">Score</th><th class="num">${last3.length?last3.map(m=>monthLabel(m.month).slice(0,3)).filter((x,i,a)=>i===0||i===a.length-1).join(' → '):'Trend'}</th><th></th></tr></thead>
+    <tbody>${teamRows || `<tr><td colspan="9"><div class="empty">No one in ${esc(PM_DEPT)}.</div></td></tr>`}</tbody></table></div>
+    <div class="panel-body" style="padding-top:8px;"><div class="subtext">Score = revenue vs target share ${t.weights.revenue}% + client rating ${t.weights.rating}% + share of clients who rated ${t.weights.rated}%. Target share = department target × the person's clients ÷ all clients, unless set by hand in Set targets; this month's target is paced by the days gone. A part with nothing to measure is left out. The head can add or take off up to ${t.adjustLimit} points with a reason.</div></div>
+  </div>`;
+
+  // 5. Clients: one table, filtered by person.
+  const withClients = people.filter(p=>clientsOf(p.employeeId).length);
+  if(pmFilter!=='All' && !people.some(p=>p.employeeId===pmFilter)) pmFilter = 'All';
+  const fName = pmFilter==='All' ? null : (people.find(p=>p.employeeId===pmFilter)||{}).name;
+  const rows = t.clients.filter(c=>pmFilter==='All' || (c.owner && c.owner.id===pmFilter))
+    .sort((a,b)=>((b.revenue?b.revenue.outstanding:0)-(a.revenue?a.revenue.outstanding:0)) || (b.spend-a.spend) || a.name.localeCompare(b.name));
+  const flags = c => { const f = [];
+    if(!c.owner) f.push(pill('Not assigned','neg'));
+    if(money && c.spend>0 && pmNoBill(c)) f.push(pill('Spend, no invoice','neg'));
+    if(c.rating!=null && c.rating<3) f.push(pill('Low rating','neg'));
+    if(c.missingDays.length) f.push(pill(c.missingDays.length+' day'+(c.missingDays.length===1?'':'s')+' missing','warn'));
+    if(dup.ids.has(c.id)) f.push(pill('Check duplicate','warn'));
+    if(c.access!=="GRANTED") f.push(pill('No ad access','neutral'));
+    return f.join(' ') || pill('On track','pos'); };
+  const sum = k => rows.reduce((a,c)=>a+(c.revenue?c.revenue[k]:0),0);
+  const clients = `<div class="panel">
+    <div class="panel-head" style="flex-wrap:wrap;gap:10px;"><div><h3>Clients</h3><div class="sub">${fName?esc(fName)+"'s clients":'All clients'} · ${money?'sorted by amount due':'A to Z'}</div></div>
+      <div style="display:flex;gap:6px;flex-wrap:wrap;">${[['All','All'],...withClients.map(p=>[p.employeeId, p.name.split(' ')[0]])].map(([id,l])=>`<button class="btn btn-sm ${pmFilter===id?'primary':'ghost'}" onclick="pmFilter='${id}';render()">${esc(l)}</button>`).join('')}</div></div>
+    <div class="table-wrap"><table class="data"><thead><tr><th>Client</th><th>Handled by</th>${money?'<th class="num">Collected</th><th class="num">Due</th>':''}<th class="num">Rating</th><th>Last meeting</th><th>Flags</th><th></th></tr></thead>
+    <tbody>${rows.map(c=>`<tr class="row-click" ${clientById(c.id)?`onclick="goToClient('${c.id}')"`:''}>
+      <td><div style="font-weight:700;">${esc(c.name)}</div>${c.spend||c.leads?`<div class="subtext">${c.spend?adMoney(c.spend, c.currency)+' spend':''}${c.spend&&c.leads?' · ':''}${c.leads?c.leads+' leads':''}</div>`:''}</td>
+      <td style="white-space:nowrap;">${handledByHTML(c.owner)}</td>
+      ${money?`<td class="num">${pmMoneyCell(c.revenue,'collected')}</td><td class="num">${pmMoneyCell(c.revenue,'outstanding')}</td>`:''}
+      <td class="num" style="white-space:nowrap;">${pmStars(c.rating)}</td>
+      <td style="white-space:nowrap;font-size:12.5px;">${pmMeetCell(c, t.month)}</td>
+      <td style="white-space:normal;min-width:160px;">${flags(c)}</td>
+      <td class="num" style="white-space:nowrap;">${c.rating==null&&t.month===TODAY.slice(0,7)?`<button class="btn btn-sm ghost" title="Send the client a link to rate us" onclick="event.stopPropagation();openClientFeedbackLink('${c.id}')"><svg class="icon" style="width:12px;height:12px"><use href="#i-link"/></svg>Ask</button>`:''}${t.canManage?` <button class="btn btn-sm ghost" onclick="event.stopPropagation();openPmClient('${c.id}')"><svg class="icon" style="width:12px;height:12px"><use href="#i-edit"/></svg>Edit</button>`:''}</td>
+    </tr>`).join('') || `<tr><td colspan="8"><div class="empty">No clients.</div></td></tr>`}</tbody>
+    ${rows.length?`<tfoot><tr style="font-weight:700;background:var(--surface-sunk);"><td>${rows.length} client${rows.length===1?'':'s'}</td><td></td>${money?`<td class="num mono">${inr(sum('collected'))}</td><td class="num mono">${inr(sum('outstanding'))}</td>`:''}<td></td><td></td><td></td><td></td></tr></tfoot>`:''}
+    </table></div>
+  </div>`;
+
+  // 6. Last three months that have anything in them.
+  const trendRows = ms.slice(-3).reverse().filter(m=>m.clients || (m.revenue && (m.revenue.collected||m.revenue.billed)));
+  const trend = trendRows.length ? `<div class="panel"><div class="panel-head"><div><h3>Last 3 months</h3></div></div>
+    <div class="table-wrap"><table class="data"><thead><tr><th>Month</th><th class="num">Clients</th>${money?'<th class="num">Billed</th><th class="num">Collected</th>':''}<th class="num">Leads</th><th class="num">Rating</th><th class="num">Dept score</th></tr></thead><tbody>${trendRows.map(m=>`<tr ${m.month===t.month?'style="font-weight:700;"':''}>
+      <td>${monthLabel(m.month)}</td><td class="num mono">${m.clients}</td>
+      ${money?`<td class="num mono">${m.revenue&&m.revenue.billed?inr(m.revenue.billed):'<span class="faint">—</span>'}</td><td class="num mono">${m.revenue?inr(m.revenue.collected):'—'}</td>`:''}
+      <td class="num mono">${m.leads||'<span class="faint">—</span>'}</td>
+      <td class="num">${m.rating!=null?`${m.rating.toFixed(1)} ★ <span class="faint">(${m.reviews})</span>`:'<span class="faint">—</span>'}</td>
+      <td class="num">${m.deptScore!=null?`<span class="pill ${pmScoreKind(m.deptScore)}">${m.deptScore}</span>`:'<span class="faint">—</span>'}</td></tr>`).join('')}</tbody></table></div></div>` : '';
+
+  return header + kpis + attention + team + clients + trend + (SERVICE_BOARDS[PM_DEPT]?deptBoardPanelHTML(PM_DEPT):'');
 }
 
-function pmDeptPanelsHTML(){
-  const t = pmTrack;
-  if(!t) return `<div class="panel"><div class="panel-body"><div class="empty">Loading Performance Marketing tracking…</div></div></div>`;
-  const unassigned = t.clients.filter(c=>!c.owner).length, missing = t.clients.filter(c=>c.missingDays.length).length, offTarget = t.clients.filter(c=>c.cplOk===false).length;
-  const kpi = (label, val, sub, kind) => `<div class="kpi-card"><div class="kpi-label">${label}</div><div class="kpi-value mono" ${kind?`style="color:var(--${kind});"`:''}>${val}</div><div class="kpi-sub">${sub}</div></div>`;
-  return `${pmOverviewHTML()}<div class="panel">
-    <div class="panel-head"><div><h3>Performance Marketing clients · ${monthLabel(t.month)}</h3><div class="sub">Who runs each client's ads, ${t.canSeeMoney?'what the client paid this month, ':''}spend and leads, rating, and whether the daily numbers are in</div></div>${pmMonthSelect(false)}</div>
-    <div class="panel-body" style="padding-bottom:0;"><div class="kpi-grid" style="margin:0;">
-      ${kpi("Clients", t.clients.length, "active this month")}
-      ${kpi("Not assigned", unassigned, "no one running their ads", unassigned?'neg':null)}
-      ${kpi("Numbers missing", missing, "clients with days not logged", missing?'neg':null)}
-      ${kpi("Over target", offTarget, "cost per lead above target", offTarget?'warn':null)}
-    </div></div>
-    ${pmClientsTableHTML(t, {manage:t.canManage})}
-  </div>
-  ${pmByPersonHTML(t)}
-  ${pmReviewsHTML(t)}`;
-}
-// Shown first on the Performance Marketing page, straight under the header.
-function pmScorecardPanelHTML(){
-  const t = pmTrack;
-  if(!t) return '';
-  return `<div class="panel">
-    <div class="panel-head"><div><h3>Team scorecard · ${monthLabel(t.month)}</h3><div class="sub">Worked out from each person's clients: revenue, client satisfaction and how many rated. Hover a column for its weight. The month also sets the clients, reviews and overview below.</div></div>${pmMonthSelect(false)}</div>
-    ${pmScoreRowsHTML(t, {manage:t.canManage})}
-    <div class="panel-body" style="padding-top:8px;"><div class="subtext">${esc(PM_SCORE_HELP(t))}</div></div>
+// One person's month: score, target, what to do, their clients and score over time. `t` is a single-person tracking result.
+function pmPersonViewHTML(t, top){
+  const s = t.scorecard[0];
+  if(!s) return `<div class="empty">No score for this person.</div>`;
+  const cs = t.clients, money = t.canSeeMoney, M = monthLabel(t.month).split(' ')[0];
+  const hist = (t.history||[]).concat([{month:t.month, score:s.score}]);
+  const prev = hist.length>1 ? hist[hist.length-2] : null;
+  const parts = PM_PARTS.map(([k,l])=>{ const p = s.parts[k]; return {label:`${l} · ${t.weights[k]}%`, v:p?p.pct/100:null, off:!p, mark:p?p.pct+'%':'—', detail:p?p.detail:(k==='rating'?'No ratings yet — left out':'Nothing to measure yet')}; });
+  const header = `<div class="panel" style="padding:18px;">
+    <div style="display:flex;flex-wrap:wrap;gap:12px;align-items:center;justify-content:space-between;">
+      <div><h2 style="margin:0;font-size:20px;">${esc(s.name)}</h2><div class="subtext">${esc(s.role||'')} · ${esc(PM_DEPT)} · ${cs.length} client${cs.length===1?'':'s'}</div></div>
+      <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;">${top||''}${pmMonthSelect(t.mine)}</div>
+    </div>
+    ${pmScoreHeadHTML(s.score, prev?prev.score:null, prev?monthLabel(prev.month).slice(0,3):'Last month', parts)}
+    ${s.adjustment?`<div class="subtext" style="margin-top:10px;">${s.auto} worked out, ${s.adjustment.points>0?'+':''}${s.adjustment.points} from ${esc(s.adjustment.by)}: “${esc(s.adjustment.reason)}”</div>`:''}
   </div>`;
+
+  // Target: collected, due from their clients, and what's still to find.
+  const r = s.revenue || {collected:0, outstanding:0}, tg = s.target||0;
+  let target = '';
+  if(money){
+    if(!cs.length) target = `<div class="panel"><div class="panel-head"><div><h3>${t.mine?'My target':'Target'}</h3></div></div><div class="empty">No clients assigned yet, so there is no revenue target this month.</div></div>`;
+    else if(!tg) target = `<div class="panel"><div class="panel-head"><div><h3>${t.mine?'My target':'Target'} · ${M}</h3></div></div><div class="panel-body"><div class="mono" style="font-size:26px;font-weight:800;">${inr(r.collected)}</div><div class="subtext">collected · no revenue target set for ${esc(PM_DEPT)}</div></div></div>`;
+    else {
+      const pc = 100*r.collected/tg, pd = Math.min(100-Math.min(100,pc), 100*r.outstanding/tg), left = Math.max(0, tg-r.collected), find = Math.max(0, tg-r.collected-r.outstanding), after = Math.round(100*(r.collected+r.outstanding)/tg);
+      const sw = c => `display:inline-block;width:9px;height:9px;border-radius:2px;margin-right:5px;vertical-align:-1px;background:${c};`;
+      target = `<div class="panel"><div class="panel-head"><div><h3>${t.mine?'My target':'Target'} · ${M}</h3><div class="sub">${s.targetSetByHand?'Set by the head':'Share of the department target by number of clients'}</div></div></div><div class="panel-body">
+        <div style="display:flex;align-items:baseline;gap:8px;flex-wrap:wrap;"><b class="mono" style="font-size:26px;">${inr(r.collected)}</b><span class="subtext">collected of ${inr(tg)} · ${Math.round(pc)}%</span></div>
+        <div style="height:12px;border-radius:6px;overflow:hidden;display:flex;background:var(--surface-sunk);margin-top:10px;"><i style="display:block;width:${Math.min(100,pc)}%;background:var(--pos);"></i><i style="display:block;width:${pd}%;background:var(--neg);opacity:.35;"></i></div>
+        <div style="display:flex;gap:14px;flex-wrap:wrap;font-size:11.5px;color:var(--ink-soft);margin-top:8px;"><span><i style="${sw('var(--pos)')}"></i>Collected ${inr(r.collected)}</span><span><i style="${sw('var(--neg)')}opacity:.35;"></i>Due from ${t.mine?'your':'their'} clients ${inr(r.outstanding)}</span><span><i style="${sw('var(--surface-sunk)')}border:1px solid var(--line);"></i>Still to find ${inr(find)}</span></div>
+        <div style="font-size:12.5px;margin-top:10px;background:var(--surface-sunk);border-radius:8px;padding:10px 12px;">${left===0?'Target reached.':r.outstanding?`Collecting the ${inr(r.outstanding)} already due takes ${t.mine?'you':'them'} to <b>${after}%</b>.${find?` After that ${t.mine?'you need':'they need'} ${inr(find)} more from new billing or upsells.`:''}`:`${t.mine?'You need':'They need'} ${inr(left)} more. Nothing is due from ${t.mine?'your':'their'} clients right now, so this has to come from new billing or upsells.`}</div>
+      </div></div>`;
+    }
+  }
+
+  // To do, in order of what moves the score most.
+  const todo = [];
+  const dues = money ? cs.filter(c=>c.revenue && c.revenue.outstanding>0).sort((a,b)=>b.revenue.outstanding-a.revenue.outstanding) : [];
+  if(dues.length) todo.push(['', `Collect ${inr(r.outstanding)} from ${dues.length} client${dues.length===1?'':'s'}`, dues.map(c=>`${c.name} ${inr(c.revenue.outstanding)}`).join(' · ')]);
+  const rated = cs.filter(c=>c.rating!=null), unrated = cs.filter(c=>c.rating==null);
+  if(unrated.length) todo.push(['', `Ask ${unrated.length} client${unrated.length===1?'':'s'} for a rating`, `Ratings are ${t.weights.rating+t.weights.rated}% of the score and ${rated.length} of ${cs.length} have rated. ${unrated.slice(0,4).map(c=>c.name).join(', ')}${unrated.length>4?'…':''}`]);
+  const low = cs.filter(c=>c.rating!=null && c.rating<3);
+  if(low.length) todo.push(['', `Fix ${low.length===1?'a low rating':low.length+' low ratings'}`, low.map(c=>`${c.name} (${c.rating}★) — book a call to find out why`).join(' · ')]);
+  const missing = cs.filter(c=>c.missingDays.length);
+  if(missing.length) todo.push(['amb', `Log the missing daily numbers for ${missing.length} client${missing.length===1?'':'s'}`, missing.map(c=>`${c.name} (${c.missingDays.length} day${c.missingDays.length===1?'':'s'})`).join(' · ')]);
+  const nomeet = cs.filter(c=>!pmMetThisMonth(c, t.month));
+  if(nomeet.length) todo.push(['amb', `Log a meeting with ${nomeet.length} client${nomeet.length===1?'':'s'}`, `No meeting recorded in ${M}.`]);
+  const noinv = money ? cs.filter(c=>c.spend>0 && pmNoBill(c)) : [];
+  if(noinv.length) todo.push(['amb', 'Ask Sales to raise an invoice', noinv.map(c=>c.name).join(', ')+' — ads running, nothing billed.']);
+  const dup = pmDuplicates(cs);
+  if(dup.groups.length) todo.push(['amb', 'Check duplicate clients', dup.groups.map(g=>g.join(' / ')).join(' · ')]);
+  const todoHTML = `<div class="panel"><div class="panel-head"><div><h3>To do this month</h3><div class="sub">What moves ${t.mine?'your':'the'} score, in order of impact</div></div></div>
+    <div class="panel-body" style="padding-top:4px;">${todo.length?todo.map(([k,b,x],i)=>`<div style="display:flex;gap:12px;align-items:flex-start;padding:10px 0;${i<todo.length-1?'border-bottom:1px solid var(--line);':''}">
+      <div style="flex:none;width:26px;height:26px;border-radius:50%;display:grid;place-items:center;font-size:12px;font-weight:800;background:var(--${k?'warn':'neg'}-soft);color:var(--${k?'warn':'neg'});">${i+1}</div>
+      <div><b style="display:block;font-size:13px;">${esc(b)}</b><span style="font-size:12px;color:var(--ink-soft);">${esc(x)}</span></div></div>`).join(''):'<div class="empty">Nothing to do — all caught up.</div>'}</div></div>`;
+
+  // Clients, most due first.
+  const rows = [...cs].sort((a,b)=>((b.revenue?b.revenue.outstanding:0)-(a.revenue?a.revenue.outstanding:0)) || ((a.rating??9)-(b.rating??9)));
+  const next = c => { const n = [];
+    if(money && c.revenue && c.revenue.outstanding) n.push(pill('Collect','neg'));
+    if(money && c.spend>0 && pmNoBill(c)) n.push(pill('Needs invoice','neg'));
+    if(c.rating!=null && c.rating<3) n.push(pill('Low rating','neg'));
+    if(c.rating==null) n.push(pill('Ask for rating','warn'));
+    if(c.missingDays.length) n.push(pill('Log numbers','warn'));
+    if(dup.ids.has(c.id)) n.push(pill('Duplicate?','warn'));
+    return n.join(' ') || pill('On track','pos'); };
+  const sum = k => rows.reduce((a,c)=>a+(c.revenue?c.revenue[k]:0),0);
+  const avg = rated.length ? rated.reduce((a,c)=>a+c.rating,0)/rated.length : null;
+  const clients = `<div class="panel"><div class="panel-head"><div><h3>${t.mine?'My clients':'Clients'}</h3><div class="sub">${rows.length?(money?'Sorted by amount due':'Lowest rating first'):''}</div></div></div>
+    <div class="table-wrap"><table class="data"><thead><tr><th>Client</th>${money?'<th class="num">Collected</th><th class="num">Due</th>':''}<th class="num">Rating</th><th>Last meeting</th><th>Next step</th><th></th></tr></thead>
+    <tbody>${rows.map(c=>`<tr class="row-click" ${clientById(c.id)?`onclick="goToClient('${c.id}')"`:''}>
+      <td><div style="font-weight:700;">${esc(c.name)}</div>${c.spend||c.leads?`<div class="subtext">${c.spend?adMoney(c.spend, c.currency)+' spend':''}${c.spend&&c.leads?' · ':''}${c.leads?c.leads+' leads':''}</div>`:''}</td>
+      ${money?`<td class="num">${pmMoneyCell(c.revenue,'collected')}</td><td class="num">${pmMoneyCell(c.revenue,'outstanding')}</td>`:''}
+      <td class="num" style="white-space:nowrap;">${pmStars(c.rating)}</td>
+      <td style="white-space:nowrap;font-size:12.5px;">${pmMeetCell(c, t.month)}</td>
+      <td style="white-space:normal;min-width:140px;">${next(c)}</td>
+      <td class="num">${c.rating==null&&t.month===TODAY.slice(0,7)?`<button class="btn btn-sm ghost" title="Send the client a link to rate us" onclick="event.stopPropagation();openClientFeedbackLink('${c.id}')"><svg class="icon" style="width:12px;height:12px"><use href="#i-link"/></svg>Ask</button>`:''}</td>
+    </tr>`).join('') || `<tr><td colspan="7"><div class="empty">No clients assigned.</div></td></tr>`}</tbody>
+    ${rows.length?`<tfoot><tr style="font-weight:700;background:var(--surface-sunk);"><td>${rows.length} client${rows.length===1?'':'s'}</td>${money?`<td class="num mono">${inr(sum('collected'))}</td><td class="num mono">${inr(sum('outstanding'))}</td>`:''}<td class="num">${avg==null?'—':avg.toFixed(1)+' ★'}</td><td></td><td></td><td></td></tr></tfoot>`:''}
+    </table></div></div>`;
+
+  // Score over time.
+  const mx = Math.max(1, ...hist.map(h=>h.score||0));
+  const history = `<div class="panel"><div class="panel-head"><div><h3>${t.mine?'My score':'Score'} over time</h3></div></div>
+    <div class="panel-body" style="display:flex;gap:16px;align-items:flex-end;height:130px;">${hist.map((h,i)=>`<div style="flex:1;max-width:90px;text-align:center;font-size:11.5px;color:var(--ink-soft);">
+      <i style="display:block;margin:0 auto 6px;width:60%;border-radius:6px 6px 0 0;height:${h.score==null?2:Math.max(4,Math.round(h.score/mx*70))}px;background:${i===hist.length-1?'var(--neg)':'var(--line)'};"></i>${monthLabel(h.month).slice(0,3)}<br><b class="mono" style="color:var(--ink);">${h.score??'—'}</b></div>`).join('')}</div></div>`;
+
+  return header + target + todoHTML + clients + history;
+}
+
+// A head or leadership looking at one person: their own view, with a person picker and a way back.
+function pmPersonPageHTML(){
+  const t = pmPerson, people = pmTrack ? pmTrack.scorecard : [];
+  const picker = `<button class="btn btn-sm ghost" onclick="pmClosePerson()">← Department</button>${people.length?`<select class="field-input" style="width:auto;padding:5px 8px;font-size:12px;" aria-label="Person" onchange="pmOpenPerson(this.value)">${people.map(p=>`<option value="${p.employeeId}" ${p.employeeId===pmViewId?'selected':''}>${esc(p.name)}</option>`).join('')}</select>`:''}`;
+  if(!t) return `<div class="panel" style="padding:14px 18px;display:flex;gap:8px;">${picker}</div><div class="empty">Loading…</div>`;
+  return `<div class="banner" style="align-items:center;background:var(--surface-sunk);color:var(--ink);"><div style="flex:1;font-size:12.5px;">You're seeing what <b>${esc(t.scorecard[0]?t.scorecard[0].name:'')}</b> sees under My Workspace → My Score.</div></div>` + pmPersonViewHTML(t, picker);
 }
 
 function workspaceMyScore(){
   const t = pmMine;
   if(!t) return `<div class="empty">Loading your score…</div>`;
-  const s = t.scorecard[0];
-  const parts = s ? PM_PARTS.map(([k,l])=>{ const p = s.parts[k]; return `<div class="kpi-card"><div class="kpi-label">${l} · ${t.weights[k]}%</div><div class="kpi-value mono">${p?p.pct+'%':'—'}</div><div class="kpi-sub">${p?esc(p.detail):'nothing to measure yet'}</div></div>`; }).join('') : '';
-  return `<div class="panel" style="padding:16px 18px;display:flex;flex-wrap:wrap;gap:18px;align-items:center;justify-content:space-between;">
-      <div><div class="kpi-label">My score · ${monthLabel(t.month)}</div><div class="mono" style="font-size:34px;font-weight:800;line-height:1.1;">${s&&s.score!=null?`<span style="color:var(--${pmScoreKind(s.score)==='neutral'?'ink':pmScoreKind(s.score)});">${s.score}</span><span class="faint" style="font-size:16px;"> / 100</span>`:'<span class="faint" style="font-size:18px;">No data yet</span>'}</div>
-        ${s&&s.adjustment?`<div class="subtext">${s.auto} worked out, ${s.adjustment.points>0?'+':''}${s.adjustment.points} from ${esc(s.adjustment.by)}: “${esc(s.adjustment.reason)}”</div>`:''}</div>
-      ${pmMonthSelect(true)}
+  return pmPersonViewHTML(t);
+}
+
+// Set targets (the head or leadership): revenue, growth, rating, coverage and revenue by person.
+function pmOpenTargets(){
+  const t = pmTrack; if(!t || !t.canManage || !t.targets) return;
+  const T = t.targets, N = t.clients.length;
+  const people = t.scorecard.filter(p=>p.clients || T.person[p.employeeId]!=null);
+  const fill = src => {
+    const f = document.getElementById('f-pm-targets');
+    f.revenue.value = src.revenue; f.growth.value = src.growth==null?'':src.growth; f.rating.value = src.rating; f.coverage.value = src.coverage;
+    f.querySelectorAll('input[data-p]').forEach(i=>{ i.value = src.person[i.dataset.p]!=null ? src.person[i.dataset.p] : ''; });
+    upd();
+  };
+  const upd = () => {
+    const f = document.getElementById('f-pm-targets'), rev = Number(f.revenue.value)||0; let sum = 0;
+    f.querySelectorAll('input[data-p]').forEach(i=>{ const n = Number(i.dataset.n), auto = N ? Math.round(rev*n/N) : 0; i.placeholder = 'Auto: '+inr(auto); sum += i.value!=='' ? Number(i.value) : auto; });
+    const diff = sum-rev;
+    document.getElementById('pm-t-sum').innerHTML = `People total ${inr(sum)} · department ${inr(rev)} ${diff?`<span class="neg">(${diff>0?'+':'−'}${inr(Math.abs(diff))} difference)</span>`:'<span class="pos">✓ matches</span>'}`;
+  };
+  showModal(`
+    <div class="modal-head"><h3>Set targets · ${esc(PM_DEPT)}</h3><button class="modal-close" onclick="closeModal()"><svg class="icon" style="width:14px;height:14px"><use href="#i-x"/></svg></button></div>
+    <form id="f-pm-targets"><div class="modal-body">
+      <div class="subtext" style="margin-top:0;">These drive the department score and each person's target share. Changing them re-scores every month, past ones included.</div>
+      <div><label class="field-label" for="pmt-rev">Monthly revenue target (₹)</label><input class="field-input mono" id="pmt-rev" name="revenue" type="number" min="0" step="1000" required><div class="subtext">Money collected from ${esc(PM_DEPT)} clients in the month.</div></div>
+      <div class="field-row">
+        <div><label class="field-label" for="pmt-grow">Client growth (% vs last month)</label><input class="field-input mono" id="pmt-grow" name="growth" type="number" min="0" max="100" step="1" placeholder="Shared: ${T.sharedGrowth}%"><div class="subtext">Empty = the ${T.sharedGrowth}% every department uses.</div></div>
+        <div><label class="field-label" for="pmt-rate">Client rating (★)</label><input class="field-input mono" id="pmt-rate" name="rating" type="number" min="1.5" max="5" step="0.1" required><div class="subtext">Average that earns full points.</div></div>
+        <div><label class="field-label" for="pmt-cov">Clients rating (%)</label><input class="field-input mono" id="pmt-cov" name="coverage" type="number" min="1" max="100" step="5" required></div>
+      </div>
+      <div><span class="field-label">Revenue target by person (₹)</span><div class="subtext">Leave empty to split the department target by number of clients.</div>
+        <div style="display:flex;flex-direction:column;gap:6px;margin-top:8px;">${people.map(p=>`<div style="display:grid;grid-template-columns:1fr 150px;gap:8px;align-items:center;font-size:13px;"><span>${esc(p.name)} <span class="faint">· ${p.clients} client${p.clients===1?'':'s'}</span></span><input class="field-input mono" type="number" min="0" step="1000" data-p="${p.employeeId}" data-n="${p.clients}" aria-label="${esc(p.name)}'s target"></div>`).join('') || '<div class="faint" style="font-size:12px;">No one has clients this month.</div>'}</div>
+        <div id="pm-t-sum" style="font-size:12px;margin-top:8px;"></div></div>
     </div>
-    <div class="kpi-grid">${parts}</div>
-    <div class="panel"><div class="panel-head"><div><h3>My clients</h3><div class="sub">The clients whose ads you run</div></div></div>${pmClientsTableHTML(t, {mine:true})}
-      <div class="panel-body" style="padding-top:8px;"><div class="subtext">${esc(PM_SCORE_HELP(t))}</div></div></div>`;
+    <div class="modal-foot"><button type="button" class="btn ghost" id="pm-t-reset">Reset to defaults</button><div style="display:flex;gap:8px;"><button type="button" class="btn ghost" onclick="closeModal()">Cancel</button><button type="submit" class="btn primary">Save targets</button></div></div></form>`);
+  const f = document.getElementById('f-pm-targets');
+  fill({revenue:T.revenue, growth:T.growthShared?null:T.growth, rating:T.rating, coverage:T.coverage, person:T.person});
+  f.addEventListener('input', upd);
+  document.getElementById('pm-t-reset').onclick = () => fill({revenue:T.revenue, growth:null, rating:5, coverage:100, person:{}});
+  f.addEventListener('submit', async e=>{
+    e.preventDefault();
+    const person = {}; f.querySelectorAll('input[data-p]').forEach(i=>{ if(i.value!=='') person[i.dataset.p] = Number(i.value); });
+    const body = {revenue:Math.max(0, Number(f.revenue.value)||0), growth:f.growth.value===''?null:Math.max(0, Math.min(100, Number(f.growth.value)||0)), rating:Math.min(5, Math.max(1.5, Number(f.rating.value)||5)), coverage:Math.min(100, Math.max(1, Number(f.coverage.value)||100)), person};
+    try{
+      await apiJson('/api/departments/pm/targets', {method:'PUT', headers:{'Content-Type':'application/json'}, body:JSON.stringify(body)});
+      await Promise.all([loadPmTracking(), loadPmOverview().catch(()=>{ pmOverview = null; }), loadDeptScores().catch(()=>{})]);
+      toast('Targets saved'); closeModal(); render();
+    }catch(err){ toast(err.message || "Couldn't save the targets"); }
+  });
 }
 
 function openPmClient(id){
@@ -4166,7 +4303,7 @@ const TAB_REFRESH = {
 function canLoadQuotes(){ return !!(currentUser && (currentUser.isAdmin || (currentUser.roles||[]).some(r=>r==='SALES'||r==='SALES_HEAD'))); }
 function refreshTab(mid, sid){
   let jobs = TAB_REFRESH[mid+"/"+sid];
-  if(!jobs && mid==="departments") jobs = sid==="overview" ? [loadDeptHeads, loadDeptOverview, ()=>loadDeptScores().catch(()=>{})] : (deptFromSlug(sid) ? [loadDeptHeads, ()=>loadActionPlans().catch(()=>{}), ()=>loadDeptScores().catch(()=>{}), ()=>loadDeptSummary(deptFromSlug(sid)), ...(deptFromSlug(sid)===PM_DEPT?[()=>loadPmTracking().catch(()=>{}), ()=>loadPmOverview().catch(()=>{ pmOverview = null; })]:[])] : null);
+  if(!jobs && mid==="departments") jobs = sid==="overview" ? [loadDeptHeads, loadDeptOverview, ()=>loadDeptScores().catch(()=>{})] : (deptFromSlug(sid) ? [loadDeptHeads, ()=>loadActionPlans().catch(()=>{}), ()=>loadDeptScores().catch(()=>{}), ()=>loadDeptSummary(deptFromSlug(sid)), ...(deptFromSlug(sid)===PM_DEPT?[()=>loadPmTracking().catch(()=>{}), ()=>loadPmOverview().catch(()=>{ pmOverview = null; }), ()=>loadPmPerson().catch(()=>{ pmViewId = null; pmPerson = null; })]:[])] : null);
   if(!jobs) return;
   Promise.all(jobs.map(j=>j())).then(()=>{ if(nav.module===mid && nav.sub[mid]===sid && !nav.detail) render(); }).catch(err=>console.error("Couldn't refresh "+mid+"/"+sid, err));
 }

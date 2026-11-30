@@ -153,3 +153,48 @@ test("adjustment: head only, within ±10, needs a reason, not on their own score
   s = (await call("GET", `/departments/pm/tracking?month=${MONTH}`, tok.admin)).body.scorecard.find((x: any) => x.employeeId === emp.member);
   assert.equal(s.adjustment, null); assert.equal(s.score, s.auto);
 });
+
+test("a member sees the money for their own clients, their target and the two months before", async () => {
+  const r = await call("GET", `/departments/pm/tracking?month=${MONTH}`, tok.member);
+  assert.equal(r.status, 200);
+  assert.equal(r.body.canSeeMoney, true);
+  assert.ok(mine(r.body)[0].revenue, "own client's revenue is sent");
+  assert.equal(typeof r.body.scorecard[0].target, "number");
+  assert.deepEqual(r.body.history.map((h: any) => h.month), ["2026-07", "2026-08"]);
+  assert.equal(r.body.deptScore, null);
+});
+
+test("one person's view: head and leadership can open it, a member can't open someone else's", async () => {
+  const r = await call("GET", `/departments/pm/tracking?month=${MONTH}&employee=${emp.member}`, tok.head);
+  assert.equal(r.status, 200);
+  assert.equal(r.body.person, emp.member); assert.equal(r.body.canManage, false);
+  assert.deepEqual(r.body.scorecard.map((s: any) => s.employeeId), [emp.member]);
+  assert.deepEqual(mine(r.body).map((c: any) => c.id), [clientId]);
+  assert.equal(r.body.history.length, 2);
+  assert.equal((await call("GET", `/departments/pm/tracking?month=${MONTH}&employee=${emp.member}`, tok.member2)).status, 403);
+  const all = await call("GET", `/departments/pm/tracking?month=${MONTH}`, tok.admin);
+  assert.ok(all.body.deptScore && all.body.deptScore.now.parts.length === 4);
+  assert.equal(typeof all.body.targets.revenue, "number");
+});
+
+test("PM targets: head or leadership only, validated, per-person target used, kept when leadership saves other targets", async () => {
+  const before = await prisma.scoreSettings.findUnique({ where: { id: 1 } });
+  try {
+    const body = { revenue: 200000, growth: 15, rating: 4.5, coverage: 80, person: { [emp.member]: 12345 } };
+    assert.equal((await call("PUT", "/departments/pm/targets", tok.member, body)).status, 403);
+    assert.equal((await call("PUT", "/departments/pm/targets", tok.head, { ...body, rating: 6 })).status, 400);
+    assert.equal((await call("PUT", "/departments/pm/targets", tok.head, body)).status, 200);
+    const t = (await call("GET", `/departments/pm/tracking?month=${MONTH}`, tok.admin)).body;
+    assert.deepEqual([t.targets.revenue, t.targets.growth, t.targets.rating, t.targets.coverage], [200000, 15, 4.5, 80]);
+    const s = t.scorecard.find((x: any) => x.employeeId === emp.member);
+    assert.equal(s.target, 12345); assert.equal(s.targetSetByHand, true);
+    assert.match(t.deptScore.now.parts.find((p: any) => p.key === "growth").detail, /target \+15%/);
+    // Leadership saving another department's targets leaves the Performance Marketing ones alone.
+    assert.equal((await call("PUT", "/scores/targets", tok.admin, { sales: { revenue: 300000, conversion: 20, meetings: 20 } })).status, 200);
+    const after = (await call("GET", "/scores/targets", tok.admin)).body.targets;
+    assert.equal(after.pm.person[emp.member], 12345); assert.equal(after.pm.rating, 4.5);
+  } finally {
+    if (before) await prisma.scoreSettings.update({ where: { id: 1 }, data: { targets: before.targets as object } });
+    else await prisma.scoreSettings.deleteMany({ where: { id: 1 } });
+  }
+});
