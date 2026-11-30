@@ -32,7 +32,8 @@ $("lead-form").addEventListener("submit", async e => {
     const res = await fetch("/api/public/lead", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ name, phone, serviceInterested, notes, website: $("f-website").value }),
+      // ?src=organic on the link (e.g. the Instagram bio) files the lead as Organic instead of Meta.
+      body: JSON.stringify({ name, phone, serviceInterested, notes, website: $("f-website").value, from: new URLSearchParams(location.search).get("src") || undefined }),
     });
     const data = await res.json().catch(() => ({}));
     if(!res.ok){

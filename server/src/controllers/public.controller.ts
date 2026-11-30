@@ -108,8 +108,9 @@ export const submitApplicationPublic: RequestHandler = asyncHandler(async (req, 
 
 // ---- Public lead capture (public/get-started.html — the landing page Meta Ads link to) ----
 // Same unauthenticated boundary as the careers endpoints above. Creates a Lead in the shape a
-// manually added one has, except source is forced to "Meta" and the owner is left null so it
-// lands in the Open queue for Sales to claim. Nothing from the client can set source/owner/status.
+// manually added one has, except the owner is left null so it lands in the Open queue for Sales to claim.
+// Source is "Meta" (the ads link here), or "Organic" when the page was opened with ?src=organic (the Instagram bio
+// link and other unpaid links). Nothing else from the client can set source/owner/status.
 
 export const listLeadServicesPublic: RequestHandler = (_req, res) => {
   res.json({ services: SERVICE_INTERESTED_OPTIONS });
@@ -129,7 +130,7 @@ export const submitLeadPublic: RequestHandler = asyncHandler(async (req, res) =>
       leadCode: nextSequentialCode("MLD-", (await prisma.lead.findMany({ select: { leadCode: true } })).map((l) => l.leadCode)),
       name: d.name,
       phone: d.phone,
-      source: "Meta",
+      source: (d.from ?? "").trim().toLowerCase() === "organic" ? "Organic" : "Meta",
       serviceInterested: d.serviceInterested,
       leadOwner: null,
       notes: d.notes || undefined,

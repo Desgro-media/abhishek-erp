@@ -231,3 +231,18 @@ test("each tab can be filed under a department; Meta Ads gets service → depart
   await call("POST", "/crm/lead-sheet/refresh-tabs", tok.admin);
   assert.equal((await prisma.leadSheetTab.findUniqueOrThrow({ where: { gid: "44" } })).department, "Performance Marketing");
 });
+
+test("organic leads: Meta's is_organic rows and ?src=organic on the website form are filed as Organic", async () => {
+  const h = ["id", "created_time", "full_name", "phone_number", "is_organic"];
+  assert.equal(svc.rowToLead(h, ["l1", "2026-11-30T10:00:00+0530", "A", "9999900001", "true"])!.organic, true);
+  assert.equal(svc.rowToLead(h, ["l2", "2026-11-30T10:00:00+0530", "B", "9999900002", "false"])!.organic, false);
+  assert.equal(svc.rowToLead(h.slice(0, 4), ["l3", "2026-11-30T10:00:00+0530", "C", "9999900003"])!.organic, false, "no column = from an ad");
+  const tag = `org${Date.now().toString(36)}`;
+  try {
+    assert.equal((await call("POST", "/public/lead", null, { name: `${tag} bio`, phone: "98470 00001", serviceInterested: "Marketing Consultation", from: "organic" })).status, 201);
+    assert.equal((await call("POST", "/public/lead", null, { name: `${tag} ad`, phone: "98470 00002", serviceInterested: "Marketing Consultation" })).status, 201);
+    assert.equal((await call("POST", "/public/lead", null, { name: `${tag} odd`, phone: "98470 00003", serviceInterested: "Marketing Consultation", from: "References" })).status, 201);
+    const got = Object.fromEntries((await prisma.lead.findMany({ where: { name: { startsWith: tag } } })).map((l) => [l.name.slice(tag.length + 1), l.source]));
+    assert.deepEqual(got, { bio: "Organic", ad: "Meta", odd: "Meta" });
+  } finally { await prisma.lead.deleteMany({ where: { name: { startsWith: tag } } }); }
+});
