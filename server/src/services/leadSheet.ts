@@ -66,7 +66,8 @@ export function phoneKey(phone?: string | null): string | null {
 
 const STANDARD = new Set(["id", "created_time", "ad_id", "ad_name", "adset_id", "adset_name", "campaign_id", "campaign_name", "form_id", "form_name", "is_organic", "platform", "lead_status", "full_name", "name", "phone", "phone_number", "email", "city"]);
 
-export type SheetLead = { metaLeadId: string; name: string; phone?: string; email?: string; createdAt: Date; notes?: string };
+// `organic`: Meta's is_organic column — the form was opened without an ad (e.g. from the Instagram profile), so the lead is filed as Organic.
+export type SheetLead = { metaLeadId: string; name: string; phone?: string; email?: string; createdAt: Date; notes?: string; organic: boolean };
 
 // One sheet row → lead fields, or null for rows to ignore (blank, Meta's "<test lead: dummy data>" rows, no id, no contact).
 export function rowToLead(header: string[], row: string[]): SheetLead | null {
@@ -85,7 +86,7 @@ export function rowToLead(header: string[], row: string[]): SheetLead | null {
   const extra = h.map((k, i) => ({ k, v: (row[i] ?? "").trim() })).filter((x) => x.k && x.v && !STANDARD.has(x.k)).map((x) => `${x.k.replace(/_/g, " ")}: ${x.v}`);
   const where = [get("campaign_name"), get("adset_name"), get("ad_name")].filter(Boolean).join(" / ");
   const notes = [where && `Campaign: ${where}`, get("form_name") && `Form: ${get("form_name")}`, get("platform") && `Platform: ${get("platform")}`, get("city") && `City: ${get("city")}`, ...extra].filter(Boolean).join("\n").slice(0, 1000) || undefined;
-  return { metaLeadId: id, name: (name ?? "Meta lead").slice(0, 120), phone: phone?.slice(0, 30), email: emailRaw && /^\S+@\S+\.\S+$/.test(emailRaw) ? emailRaw : undefined, createdAt: isNaN(created.getTime()) ? new Date() : created, notes };
+  return { metaLeadId: id, name: (name ?? "Meta lead").slice(0, 120), phone: phone?.slice(0, 30), email: emailRaw && /^\S+@\S+\.\S+$/.test(emailRaw) ? emailRaw : undefined, createdAt: isNaN(created.getTime()) ? new Date() : created, notes, organic: /^(true|1|yes)$/i.test(get("is_organic") ?? "") };
 }
 
 // ---- talking to Google (public export; swapped out in tests) ----
@@ -232,7 +233,7 @@ export async function syncLeadSheet(opts: { source?: SheetSource; actorUserId?: 
           for (let attempt = 0; ; attempt++) {
             const leadCode = nextSequentialCode("MLD-", codes);
             try {
-              await prisma.lead.create({ data: { leadCode, name: l.name, phone: l.phone, email: l.email, source: "Meta", serviceInterested: tab.service!, leadOwner: null, notes: l.notes, metaLeadId: l.metaLeadId, createdAt: l.createdAt } });
+              await prisma.lead.create({ data: { leadCode, name: l.name, phone: l.phone, email: l.email, source: l.organic ? "Organic" : "Meta", serviceInterested: tab.service!, leadOwner: null, notes: l.notes, metaLeadId: l.metaLeadId, createdAt: l.createdAt } });
               codes.push(leadCode); t.created++;
               if (key) phones.add(key);
               break;

@@ -31,8 +31,9 @@ export const leadCreateSchema = z.object({
   serviceInterested: z.string().min(1),
   leadOwner: z.string().optional(),
 });
-// Public get-started form. source/owner/status are NOT accepted from the client — the controller
-// forces source "Meta" and an unassigned owner. `website` is the honeypot (humans never see it).
+// Public get-started form. owner/status are NOT accepted from the client and the owner is left unassigned. The source
+// is "Meta" unless `from` is "organic" (the page was opened as get-started.html?src=organic, e.g. the Instagram bio link).
+// `website` is the honeypot (humans never see it).
 export const SERVICE_INTERESTED_OPTIONS = ["Marketing Consultation", "Web Development", "Production", "Graphic Design", "Performance Marketing"] as const;
 export const publicLeadSchema = z.object({
   name: z.string().trim().min(1).max(120),
@@ -40,6 +41,7 @@ export const publicLeadSchema = z.object({
   serviceInterested: z.enum(SERVICE_INTERESTED_OPTIONS),
   notes: z.string().trim().max(1000).optional().or(z.literal("")),
   website: z.string().optional(),
+  from: z.string().max(40).optional(),
 });
 export const leadUpdateSchema = leadCreateSchema.partial().extend({
   status: z.enum(["NEW", "CONTACTED", "QUALIFIED", "CONVERTED", "LOST"]).optional(),
