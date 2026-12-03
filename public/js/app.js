@@ -684,9 +684,9 @@ let leadSheetServices = [];
 const leadServiceChoices = (current) => { const base = leadSheetServices.length ? leadSheetServices : SERVICE_DEPARTMENTS; return current && !base.includes(current) ? [...base, current] : base; };
 // Pipeline stages. "Won" is only ever reached by converting the lead into a client (today: quote -> invoice),
 // never by moving a card; "Lost" needs a reason. The server enforces both.
-const LEAD_STAGES = ["New","Not Connected 1","Not Connected 2","Call Back","Contacted","Meeting","Proposal Sent","Negotiation","Won","Lost"];
-const LEAD_OPEN_STAGES = ["New","Not Connected 1","Not Connected 2","Call Back","Contacted","Meeting","Proposal Sent","Negotiation"];
-const LEAD_STAGE_KIND = {"New":"neutral","Not Connected 1":"warn","Not Connected 2":"warn","Call Back":"blue","Contacted":"blue","Meeting":"blue","Proposal Sent":"blue","Negotiation":"warn","Won":"pos","Lost":"neg"};
+const LEAD_STAGES = ["New","Not Connected 1","Not Connected 2","Not Responding","Call Back","Contacted","Meeting","Proposal Sent","Negotiation","Won","Lost"];
+const LEAD_OPEN_STAGES = ["New","Not Connected 1","Not Connected 2","Not Responding","Call Back","Contacted","Meeting","Proposal Sent","Negotiation"];
+const LEAD_STAGE_KIND = {"New":"neutral","Not Connected 1":"warn","Not Connected 2":"warn","Not Responding":"warn","Call Back":"blue","Contacted":"blue","Meeting":"blue","Proposal Sent":"blue","Negotiation":"warn","Won":"pos","Lost":"neg"};
 const LEAD_LOST_REASONS = ["Budget","Went with a competitor","No response","Not a fit","Other"];
 let leadsView = "board";
 // The Open-leads queue sits above the board/list and can be long, so after switching, bring the board/list into view.
@@ -7396,7 +7396,7 @@ function salesOverviewPageHTML(actions){
   const ln = d.now.stats.leadsNew, lp = d.prev.stats.leadsNew;
   if(conv && conv.v!=null && conv.v<1){ const m = /· (\d+)% · target/.exec(conv.detail); att.push(['', `${lp && ln>=1.5*lp?`${(ln/lp).toFixed(1).replace(/\.0$/,'')}× the leads, c`:'C'}onversion ${m?'at '+m[1]+'%':'below target'} vs ${T.conversion}% target`, `${ln} leads vs ${lp} in ${P}. ${conv.detail}.`]); }
   const stage = s => marketingLeads.filter(l=>leadStage(l)===s).length;
-  const stuck = ['Not Connected 1','Not Connected 2','Call Back'].map(s=>[s, stage(s)]);
+  const stuck = ['Not Connected 1','Not Connected 2','Not Responding','Call Back'].map(s=>[s, stage(s)]);
   const stuckN = stuck.reduce((a,x)=>a+x[1],0);
   if(stuckN) att.push(['', `${stuckN} lead${stuckN===1?'':'s'} stuck before first conversation`, stuck.filter(x=>x[1]).map(x=>`${x[0]}: ${x[1]}`).join(' · ')]);
   people.filter(p=>p.now.leads>=10 && !p.now.quotes && !p.now.invoices && !p.now.converted).forEach(p=>att.push(['', `${p.name}: ${p.now.leads} leads, nothing booked`, '0 quotes, 0 invoices, 0 won.']));
@@ -7433,8 +7433,8 @@ function salesOverviewPageHTML(actions){
   </div>`;
 
   // 5. Pipeline + leads by department
-  const groups = [['Not reached yet',['New','Not Connected 1','Not Connected 2','Call Back']],['In conversation',['Contacted','Meeting','Proposal Sent','Negotiation']],['Closed',['Won','Lost']]];
-  const stageColor = s => ({'Not Connected 1':'var(--warn)','Not Connected 2':'var(--warn)','Call Back':'var(--warn)','Proposal Sent':'var(--neg)','Negotiation':'var(--neg)','Won':'var(--pos)','Lost':'var(--line)'})[s] || 'var(--ink)';
+  const groups = [['Not reached yet',['New','Not Connected 1','Not Connected 2','Not Responding','Call Back']],['In conversation',['Contacted','Meeting','Proposal Sent','Negotiation']],['Closed',['Won','Lost']]];
+  const stageColor = s => ({'Not Connected 1':'var(--warn)','Not Connected 2':'var(--warn)','Not Responding':'var(--warn)','Call Back':'var(--warn)','Proposal Sent':'var(--neg)','Negotiation':'var(--neg)','Won':'var(--pos)','Lost':'var(--line)'})[s] || 'var(--ink)';
   const pipeline = `<div class="panel"><div class="panel-head"><div><h3>Pipeline</h3><div class="sub">Where every open lead is today</div></div><button class="btn btn-sm ghost" onclick="setSub('sales','leads')">Open</button></div>
     <div class="panel-body">${groups.map(([g,st])=>`<div class="kpi-label" style="margin-top:10px;">${g} · ${st.reduce((a,s)=>a+stage(s),0)}</div>${salesStageBars(st.map(s=>[s, stage(s), stageColor(s)]))}`).join('')}</div></div>`;
   const byDept = {};
