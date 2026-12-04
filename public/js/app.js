@@ -9907,16 +9907,16 @@ function acctCommissions(){
     </table></div>
   </div>`:''}
   <div class="panel">
-    <div class="panel-head" style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px;"><div><h3>Commission by sales person</h3><div class="sub">Expand a name to see every entry and record a payment — partial payments are fine, or settle everything at once${filtered?` · showing ${commissionsMonthFilter==='Today'?'today':monthLabel(commissionsMonthFilter)}, plus what was carried over from before`:''}</div></div><div class="filter-group"><span class="filter-label">Show</span><select class="select-sm" onchange="setCommissionsMonthFilter(this.value)">${dateFilterOptions(commissionSummary.months.map(m=>m+'-01').concat(TODAY), commissionsMonthFilter)}</select></div></div>
+    <div class="panel-head" style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px;"><div><h3>Commission by sales person</h3><div class="sub">Commission plus upsell owed to each sales person. Expand a name to see every entry and record a payment — partial payments are fine, or settle everything at once${filtered?` · showing ${commissionsMonthFilter==='Today'?'today':monthLabel(commissionsMonthFilter)}, plus what was carried over from before`:''}</div></div><div class="filter-group"><span class="filter-label">Show</span><select class="select-sm" onchange="setCommissionsMonthFilter(this.value)">${dateFilterOptions(commissionSummary.months.map(m=>m+'-01').concat(TODAY), commissionsMonthFilter)}</select></div></div>
     <div class="table-wrap"><table class="data" style="min-width:980px;"><thead><tr><th colspan="7" style="padding:0;"><div class="com-grid com-head"><span>Sales Person</span><span class="m">Previous balance</span><span class="m">Earned</span><span class="m">Paid</span><span class="m">Balance</span><span>Status</span><span>Action</span></div></th></tr></thead>
       <tbody>${rows.length?rows.map((r,i)=>{ const owed = r.totalOutstanding; const statusLabel = owed<=0.005?'Settled':(r.paid>0?'Partially Paid':'Outstanding'); return `<tr><td colspan="7" style="padding:0;border-bottom:1px solid var(--line);">
         <details class="report-details" ${openCommissionPeople.has(r.salesPerson)?'open':''} ontoggle="onCommissionToggle(this,${i})">
           <summary class="report-line com-grid">
             <span class="name" style="font-weight:700;color:var(--ink);"><svg class="icon chev" style="width:10px;height:10px"><use href="#i-chevron-right"/></svg>${esc(r.salesPerson)}</span>
             <span class="m mono ${r.previousBalance>0?'warn':'muted'}" title="Unpaid from entries due before this period">${r.previousBalance>0?inr(r.previousBalance):'—'}</span>
-            <span class="m mono">${inr(r.earned)}</span>
+            <span class="m mono">${inr(r.earned)}${r.upsellEarned>0?`<div class="subtext" style="text-align:right;">incl. ${inr(r.upsellEarned)} upsell</div>`:''}</span>
             <span class="m mono muted">${r.paid>0?inr(r.paid):'—'}</span>
-            <span class="m mono" style="${r.balance>0?'color:var(--neg);font-weight:700;':''}">${r.balance>0?inr(r.balance):'—'}</span>
+            <span class="m mono" style="${r.balance>0?'color:var(--neg);font-weight:700;':''}">${r.balance>0?inr(r.balance):'—'}${r.upsellBalance>0?`<div class="subtext" style="text-align:right;font-weight:400;">incl. ${inr(r.upsellBalance)} upsell</div>`:''}</span>
             <span>${pill(statusLabel, owed<=0.005?'pos':'warn')}</span>
             <span style="display:flex;justify-content:flex-start;">${owed>0.005?`<button class="btn btn-sm primary" style="white-space:nowrap;" onclick="event.preventDefault();event.stopPropagation();openSettleCommission(${i})" title="Pay every outstanding entry for ${esc(r.salesPerson)} across ALL months, or an amount applied oldest first"><svg class="icon" style="width:11px;height:11px"><use href="#i-check"/></svg>Settle all · ${inr(owed)} (all months)</button>`:''}</span>
           </summary>
@@ -9932,7 +9932,7 @@ function openSettleCommission(i, month){
   showModal(`
     <div class="modal-head"><h3>Settle commission — ${esc(r.salesPerson)}${month?' · '+esc(monthLabel(month)):''}</h3><button class="modal-close" onclick="closeModal()"><svg class="icon" style="width:14px;height:14px"><use href="#i-x"/></svg></button></div>
     <form id="f-settle-commission"><div class="modal-body">
-      <div class="banner muted"><svg class="icon" style="width:15px;height:15px"><use href="#i-sliders"/></svg><div><b>${inr(owed)}</b> outstanding ${month?'in '+esc(monthLabel(month))+' only':'across all months of'} ${esc(r.salesPerson)}'s commission entries. Each entry gets its own payment record, <b>oldest due date first</b>. Enter less than the full amount to pay only the oldest entries that it covers.</div></div>
+      <div class="banner muted"><svg class="icon" style="width:15px;height:15px"><use href="#i-sliders"/></svg><div><b>${inr(owed)}</b> outstanding ${month?'in '+esc(monthLabel(month))+' only':'across all months of'} ${esc(r.salesPerson)}'s commission and upsell entries. Each entry gets its own payment record, <b>oldest due date first</b>. Enter less than the full amount to pay only the oldest entries that it covers.</div></div>
       <div class="field-row">
         <div><label class="field-label">Amount to pay (₹)</label><input class="field-input" type="number" name="amount" min="1" max="${owed}" step="0.01" required value="${owed}"></div>
         <div><label class="field-label">Date</label><input class="field-input" type="date" name="date" value="${TODAY}" required></div>
