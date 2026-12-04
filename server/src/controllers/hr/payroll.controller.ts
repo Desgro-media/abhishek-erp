@@ -38,6 +38,7 @@ export const listMyPayroll: RequestHandler = asyncHandler(async (req, res) => {
     month: r.month, gross: r.gross, basic: r.basic, hra: r.hra, special: r.special,
     pf: r.pf, pt: r.pt, advDeduction: r.advDeduction, lopDays: r.lopDays, lopDeduction: r.lopDeduction,
     wfhExcessDays: r.wfhExcessDays, wfhDeduction: r.wfhDeduction,
+    joinedAt: r.joinedAt, preJoiningDays: r.preJoiningDays, preJoiningDeduction: r.preJoiningDeduction,
     monthWorkingDays: r.monthWorkingDays, totalDeductions: r.totalDeductions,
     net: r.net, paid: r.paid, balance: r.balance, payStatus: r.payStatus,
     payments: r.payments.map((p) => ({ amount: Number(p.amount), paidDate: p.paidDate, note: p.note })),
