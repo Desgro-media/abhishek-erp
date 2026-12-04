@@ -113,14 +113,16 @@ export const getCommissionSummary: RequestHandler = asyncHandler(async (req, res
   const period = String(req.query.period ?? "all");
   if (period !== "all" && period !== "today" && !/^\d{4}-\d{2}$/.test(period)) return res.status(400).json({ error: "period must be all, today or YYYY-MM" });
 
-  const payables = await prisma.payable.findMany({ where: { category: "COMMISSION", salesPerson: { not: null } }, include: { payments: true }, orderBy: [{ dueAt: "asc" }, { createdAt: "asc" }] });
+  // Upsell owed to the salesperson (once the invoice is fully paid) is paid out alongside commission, so it is
+  // counted and settled here too; upsellEarned/upsellBalance say how much of each figure is upsell.
+  const payables = await prisma.payable.findMany({ where: { category: { in: ["COMMISSION", "UPSELL"] }, salesPerson: { not: null } }, include: { payments: true }, orderBy: [{ dueAt: "asc" }, { createdAt: "asc" }] });
 
   const day = (d: Date) => d.toISOString().slice(0, 10);
   const inPeriod = (due: string) => period === "all" || (period === "today" ? due === todayIso() : due.slice(0, 7) === period);
   const beforePeriod = (due: string) => period === "all" ? false : period === "today" ? due < todayIso() : due.slice(0, 7) < period;
 
-  type Entry = { id: string; payee: string; due: string; amount: number; paid: number; balance: number; hasPayments: boolean };
-  const people = new Map<string, { salesPerson: string; previousBalance: number; earned: number; paid: number; balance: number; totalOutstanding: number; entries: Entry[] }>();
+  type Entry = { id: string; kind: "Commission" | "Upsell"; payee: string; due: string; amount: number; paid: number; balance: number; hasPayments: boolean };
+  const people = new Map<string, { salesPerson: string; previousBalance: number; earned: number; paid: number; balance: number; upsellEarned: number; upsellBalance: number; totalOutstanding: number; entries: Entry[] }>();
   const totals = { earned: 0, paid: 0, balance: 0, entries: 0, salesPersons: new Set<string>() };
   const months = new Set<string>();
 
@@ -133,12 +135,14 @@ export const getCommissionSummary: RequestHandler = asyncHandler(async (req, res
     months.add(due.slice(0, 7));
     totals.earned += amount; totals.paid += paid; totals.balance += balance; totals.entries += 1; totals.salesPersons.add(name);
 
-    const row = people.get(name) ?? { salesPerson: name, previousBalance: 0, earned: 0, paid: 0, balance: 0, totalOutstanding: 0, entries: [] };
+    const row = people.get(name) ?? { salesPerson: name, previousBalance: 0, earned: 0, paid: 0, balance: 0, upsellEarned: 0, upsellBalance: 0, totalOutstanding: 0, entries: [] };
+    const isUpsell = p.category === "UPSELL";
     row.totalOutstanding += balance;
     if (beforePeriod(due)) row.previousBalance += balance;
     if (inPeriod(due)) {
       row.earned += amount; row.paid += paid; row.balance += balance;
-      row.entries.push({ id: p.id, payee: p.payee, due, amount, paid, balance, hasPayments: p.payments.length > 0 });
+      if (isUpsell) { row.upsellEarned += amount; row.upsellBalance += balance; }
+      row.entries.push({ id: p.id, kind: isUpsell ? "Upsell" : "Commission", payee: p.payee, due, amount, paid, balance, hasPayments: p.payments.length > 0 });
     }
     people.set(name, row);
   }
@@ -146,7 +150,7 @@ export const getCommissionSummary: RequestHandler = asyncHandler(async (req, res
   const rows = [...people.values()]
     // A person appears if anything happened in the period OR they carry a balance into it.
     .filter((r) => r.entries.length > 0 || r.previousBalance > 0.005)
-    .map((r) => ({ ...r, previousBalance: round2(r.previousBalance), earned: round2(r.earned), paid: round2(r.paid), balance: round2(r.balance), totalOutstanding: round2(r.totalOutstanding) }))
+    .map((r) => ({ ...r, previousBalance: round2(r.previousBalance), earned: round2(r.earned), paid: round2(r.paid), balance: round2(r.balance), upsellEarned: round2(r.upsellEarned), upsellBalance: round2(r.upsellBalance), totalOutstanding: round2(r.totalOutstanding) }))
     .sort((a, b) => b.totalOutstanding - a.totalOutstanding || b.earned - a.earned);
 
   res.json({
@@ -157,8 +161,8 @@ export const getCommissionSummary: RequestHandler = asyncHandler(async (req, res
   });
 });
 
-// "Settle all" for one sales person. Still one PayablePayment (and one bank debit) PER commission
-// entry, so each entry keeps its own audit trail exactly as if Finance had clicked Record payment on
+// "Settle all" for one sales person — their commission AND upsell entries. Still one PayablePayment (and one
+// bank debit) PER entry, so each entry keeps its own audit trail exactly as if Finance had clicked Record payment on
 // it — the whole batch is a single transaction (all or nothing). With no `amount` it clears every
 // outstanding entry; with an amount it's applied oldest-due-first (FIFO) and stops when it runs out,
 // leaving the newest entries untouched (the last one paid may be partial). Same order the
@@ -171,7 +175,7 @@ export const settleCommissions: RequestHandler = asyncHandler(async (req, res) =
 
   const result = await prisma.$transaction(async (tx) => {
     const entries = await tx.payable.findMany({
-      where: { category: "COMMISSION", salesPerson: d.salesPerson },
+      where: { category: { in: ["COMMISSION", "UPSELL"] }, salesPerson: d.salesPerson },
       include: { payments: true },
       orderBy: [{ dueAt: "asc" }, { createdAt: "asc" }],
     });

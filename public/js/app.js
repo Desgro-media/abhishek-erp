@@ -164,6 +164,7 @@ function mapPayrollRow(r){
   return { basic:r.basic, hra:r.hra, special:r.special, gross:r.gross, pf:r.pf, pt:r.pt,
     advDeduction:r.advDeduction, lopDays:r.lopDays, lopDeduction:r.lopDeduction,
     wfhExcessDays:r.wfhExcessDays||0, wfhDeduction:r.wfhDeduction||0,
+    joinedAt:r.joinedAt||null, preJoiningDays:r.preJoiningDays||0, preJoiningDeduction:r.preJoiningDeduction||0,
     monthWorkingDays:r.monthWorkingDays, totalDeductions:r.totalDeductions, net:r.net,
     paid:r.paid, balance:r.balance, payStatus:r.payStatus,
     payments:(r.payments||[]).map(p=>({id:p.id, amount:Number(p.amount), date:isoDate(p.paidDate), note:p.note, locked:false})),
@@ -1440,7 +1441,7 @@ function workspacePayroll(){
   if(!currentUser) return '';
   const e = currentUser;
   const latest = myPayroll[0] || null;
-  const payCuts = latest ? latest.lopDeduction + (latest.wfhDeduction||0) : 0;
+  const payCuts = latest ? latest.lopDeduction + (latest.wfhDeduction||0) + (latest.preJoiningDeduction||0) : 0;
 
   const myAdvances = advances.filter(a=>a.empId===e.id).map(a=>({type:"Advance", date:a.requested, amount:a.amount, paid:0, balance: a.status==="Recovering"?a.balance:0, status:a.status}));
   const myWithdrawals = withdrawalRequests.filter(w=>w.empId===e.id).map(w=>({type:"Withdrawal", date:w.requested, amount:w.amount, paid: w.status==="Approved"?w.amount:0, balance: w.status==="Pending"?w.amount:0, status: w.status==="Approved"?"Paid":w.status}));
@@ -1458,6 +1459,7 @@ function workspacePayroll(){
     <div class="panel-body">
       <div class="calc-line"><span>Salary</span><span class="mono">${inr(latest.gross)}</span></div>
       <div class="calc-line"><span>Pay cuts</span><span class="mono ${payCuts>0?'':'faint'}" style="${payCuts>0?'color:var(--neg);':''}">${payCuts>0?'−'+inr(payCuts):'none'}</span></div>
+      ${latest.preJoiningDeduction>0?`<div class="calc-line" style="padding-left:14px;"><span class="faint" style="font-size:12.5px;">Before your joining date (${fmtDateShort(latest.joinedAt)}) — ${latest.preJoiningDays} working day${latest.preJoiningDays===1?"":"s"}</span><span class="mono faint" style="font-size:12.5px;">−${inr(latest.preJoiningDeduction)}</span></div>`:""}
       ${latest.lopDeduction>0?`<div class="calc-line" style="padding-left:14px;"><span class="faint" style="font-size:12.5px;">Loss of Pay — ${latest.lopDays} day${latest.lopDays===1?"":"s"} beyond your leave balance</span><span class="mono faint" style="font-size:12.5px;">−${inr(latest.lopDeduction)}</span></div>`:""}
       ${latest.wfhDeduction>0?`<div class="calc-line" style="padding-left:14px;"><span class="faint" style="font-size:12.5px;">WFH — ${latest.wfhExcessDays} day${latest.wfhExcessDays===1?"":"s"} paid at 75% (beyond your paid WFH allowance or Partially Paid WFH)</span><span class="mono faint" style="font-size:12.5px;">−${inr(latest.wfhDeduction)}</span></div>`:""}
       <div class="calc-line total"><span>Final salary</span><span class="mono">${inr(latest.net)}</span></div>
@@ -1471,7 +1473,7 @@ function workspacePayroll(){
   <div class="panel">
     <div class="panel-head"><h3>History</h3><div class="sub">Every cycle you've been part of</div></div>
     <div class="table-wrap"><table class="data"><thead><tr><th>Month</th><th class="num">Salary</th><th class="num">Pay cuts</th><th class="num">Final salary</th><th>Status</th><th>Payout schedule</th><th></th></tr></thead>
-      <tbody>${myPayroll.map(r=>{ const cuts=r.lopDeduction+(r.wfhDeduction||0); return `<tr><td>${esc(MONTH_LABEL[r.month]||r.month)}</td><td class="num mono">${inr(r.gross)}</td><td class="num mono ${cuts>0?'warn':'faint'}">${cuts>0?'−'+inr(cuts):'—'}</td><td class="num mono" style="font-weight:700;">${inr(r.net)}</td><td>${pill(r.payStatus,statusKind(r.payStatus))}</td><td>${(r.schedule&&r.schedule.instalments.length)?r.schedule.instalments.map(i=>`<div style="font-size:12px;white-space:nowrap;">${inr(i.amount)} · ${i.status==='Paid'?'paid '+fmtDateShort(i.paidDate||i.dueDate):(i.status==='Overdue'?'overdue, due ':'due ')+fmtDateShort(i.dueDate)}</div>`).join(''):'<span class="faint">—</span>'}${r.schedule&&r.schedule.overpayment>0?`<div class="subtext">Overpaid ${inr(r.schedule.overpayment)} — HR will resolve</div>`:''}</td><td><button class="btn btn-sm ghost" onclick="downloadMyPayslip('${r.month}')">Salary slip</button></td></tr>`; }).join("")}</tbody>
+      <tbody>${myPayroll.map(r=>{ const cuts=r.lopDeduction+(r.wfhDeduction||0)+(r.preJoiningDeduction||0); return `<tr><td>${esc(MONTH_LABEL[r.month]||r.month)}</td><td class="num mono">${inr(r.gross)}</td><td class="num mono ${cuts>0?'warn':'faint'}">${cuts>0?'−'+inr(cuts):'—'}</td><td class="num mono" style="font-weight:700;">${inr(r.net)}</td><td>${pill(r.payStatus,statusKind(r.payStatus))}</td><td>${(r.schedule&&r.schedule.instalments.length)?r.schedule.instalments.map(i=>`<div style="font-size:12px;white-space:nowrap;">${inr(i.amount)} · ${i.status==='Paid'?'paid '+fmtDateShort(i.paidDate||i.dueDate):(i.status==='Overdue'?'overdue, due ':'due ')+fmtDateShort(i.dueDate)}</div>`).join(''):'<span class="faint">—</span>'}${r.schedule&&r.schedule.overpayment>0?`<div class="subtext">Overpaid ${inr(r.schedule.overpayment)} — HR will resolve</div>`:''}</td><td><button class="btn btn-sm ghost" onclick="downloadMyPayslip('${r.month}')">Salary slip</button></td></tr>`; }).join("")}</tbody>
     </table></div>
   </div>` : ``}
   <div class="panel">
@@ -1780,11 +1782,12 @@ function downloadReceipt(invId, paymentIdx){
 function payslipDocumentHTML(who, month, c){
   const label = MONTH_LABEL[month] || monthLabel(month);
   const lop = c.lopDays || 0;
-  const paidDays = c.monthWorkingDays!=null ? Math.max(0, c.monthWorkingDays - lop) : null;
+  const paidDays = c.monthWorkingDays!=null ? Math.max(0, c.monthWorkingDays - (c.preJoiningDays||0) - lop) : null;
   const cell = "padding:9px 12px;border-bottom:1px solid #eee;";
   const earnings = [["Basic", c.basic], ["HRA", c.hra], ["Special allowance", c.special]];
   const deductions = [
     ["Provident fund", c.pf], ["Professional tax", c.pt], ["Advance recovery", c.advDeduction],
+    [`Before joining date (${c.preJoiningDays||0} day${c.preJoiningDays===1?"":"s"})`, c.preJoiningDeduction],
     [`Loss of Pay (${lop} day${lop===1?"":"s"})`, c.lopDeduction],
     [`WFH at 75% (${c.wfhExcessDays||0} day${c.wfhExcessDays===1?"":"s"})`, c.wfhDeduction],
   ].filter(([,v])=>Number(v)>0);
@@ -5770,7 +5773,7 @@ function payrollView(readOnly){
   <div class="panel">
     <div class="panel-head"><h3>Payroll — ${MONTH_LABEL[month]}</h3><div class="sub">${includedEmployees.length} added</div></div>
     <div class="table-wrap"><table class="data"><thead><tr><th>Employee</th><th class="num">Gross</th><th class="num">Deductions</th><th class="num">Net pay</th><th class="num">Paid</th><th class="num">Balance</th><th>Next due</th><th>Status</th><th></th></tr></thead>
-      <tbody>${rows.length ? rows.map(r=>`<tr><td>${personCell(r.emp)}</td><td class="num mono">${inr(r.calc.gross)}</td><td class="num mono">${inr(r.calc.totalDeductions)}${r.calc.lopDeduction>0?`<div class="subtext" style="color:var(--neg);text-align:right;">incl. ${r.calc.lopDays}d LOP</div>`:""}${r.calc.wfhDeduction>0?`<div class="subtext" style="color:var(--neg);text-align:right;">incl. ${r.calc.wfhExcessDays}d WFH</div>`:""}</td><td class="num mono" style="font-weight:700;">${inr(r.calc.net)}</td><td class="num mono ${r.calc.paid>0?'':'faint'}">${r.calc.paid>0?inr(r.calc.paid):'—'}</td><td class="num mono ${r.calc.balance>0?'warn':r.calc.paid>r.calc.net?'':'faint'}" ${r.calc.paid>r.calc.net?'style="color:var(--neg);" title="Paid more than net pay"':''}>${r.calc.balance>0?inr(r.calc.balance):(r.calc.paid>r.calc.net?'Extra '+inr(r.calc.paid-r.calc.net):'—')}</td><td>${nextDueCell(r.calc)}</td><td>${pill(r.calc.payStatus,statusKind(r.calc.payStatus))}</td><td><div style="display:flex;gap:6px;justify-content:flex-end;">${(!readOnly && r.calc.balance>0)?`<button class="btn btn-sm" onclick="openRecordPayment('${r.emp.id}')">Pay</button>`:""}<button class="btn btn-sm ghost" onclick="openPayslip('${r.emp.id}',${!!readOnly})">Payslip</button>${(!readOnly&&(isHRRole(currentUser)||isFinanceAdminUser(currentUser)))?`<button class="btn btn-sm ghost" onclick="openDeletePayroll('${r.emp.id}')" title="Delete a payment or remove from this month's payroll" style="color:var(--neg);">Delete</button>`:""}<button class="btn btn-sm ghost" onclick="openAddPayrollEntry('${r.emp.id}')" title="Edit this month's gross salary (not payments — use Payslip to fix payments)"><svg class="icon" style="width:12px;height:12px"><use href="#i-edit"/></svg></button></div></td></tr>`).join("") : `<tr><td colspan="9"><div class="empty">No one added to this month's payroll yet.</div></td></tr>`}</tbody>
+      <tbody>${rows.length ? rows.map(r=>`<tr><td>${personCell(r.emp)}</td><td class="num mono">${inr(r.calc.gross)}</td><td class="num mono">${inr(r.calc.totalDeductions)}${r.calc.preJoiningDeduction>0?`<div class="subtext" style="color:var(--neg);text-align:right;">incl. ${r.calc.preJoiningDays}d before joining</div>`:""}${r.calc.lopDeduction>0?`<div class="subtext" style="color:var(--neg);text-align:right;">incl. ${r.calc.lopDays}d LOP</div>`:""}${r.calc.wfhDeduction>0?`<div class="subtext" style="color:var(--neg);text-align:right;">incl. ${r.calc.wfhExcessDays}d WFH</div>`:""}</td><td class="num mono" style="font-weight:700;">${inr(r.calc.net)}</td><td class="num mono ${r.calc.paid>0?'':'faint'}">${r.calc.paid>0?inr(r.calc.paid):'—'}</td><td class="num mono ${r.calc.balance>0?'warn':r.calc.paid>r.calc.net?'':'faint'}" ${r.calc.paid>r.calc.net?'style="color:var(--neg);" title="Paid more than net pay"':''}>${r.calc.balance>0?inr(r.calc.balance):(r.calc.paid>r.calc.net?'Extra '+inr(r.calc.paid-r.calc.net):'—')}</td><td>${nextDueCell(r.calc)}</td><td>${pill(r.calc.payStatus,statusKind(r.calc.payStatus))}</td><td><div style="display:flex;gap:6px;justify-content:flex-end;">${(!readOnly && r.calc.balance>0)?`<button class="btn btn-sm" onclick="openRecordPayment('${r.emp.id}')">Pay</button>`:""}<button class="btn btn-sm ghost" onclick="openPayslip('${r.emp.id}',${!!readOnly})">Payslip</button>${(!readOnly&&(isHRRole(currentUser)||isFinanceAdminUser(currentUser)))?`<button class="btn btn-sm ghost" onclick="openDeletePayroll('${r.emp.id}')" title="Delete a payment or remove from this month's payroll" style="color:var(--neg);">Delete</button>`:""}<button class="btn btn-sm ghost" onclick="openAddPayrollEntry('${r.emp.id}')" title="Edit this month's gross salary (not payments — use Payslip to fix payments)"><svg class="icon" style="width:12px;height:12px"><use href="#i-edit"/></svg></button></div></td></tr>`).join("") : `<tr><td colspan="9"><div class="empty">No one added to this month's payroll yet.</div></td></tr>`}</tbody>
     </table></div>
   </div>`;
 }
@@ -6810,6 +6813,8 @@ function openPayslip(id, readOnly){
       ${c.pf ? `<div class="calc-line"><span>Provident fund</span><span class="mono">−${inr(c.pf)}</span></div>` : ""}
       ${c.pt ? `<div class="calc-line"><span>Professional tax</span><span class="mono">−${inr(c.pt)}</span></div>` : ""}
       ${c.advDeduction>0?`<div class="calc-line"><span>Advance recovery</span><span class="mono">−${inr(c.advDeduction)}</span></div>`:""}
+      ${c.preJoiningDeduction>0?`<div class="calc-line"><span>Before joining (joined ${fmtDateShort(c.joinedAt)} · ${c.preJoiningDays} of ${c.monthWorkingDays} working days)</span><span class="mono" style="color:var(--neg);">−${inr(c.preJoiningDeduction)}</span></div>`:""}
+      ${c.wfhDeduction>0?`<div class="calc-line"><span>WFH at 75% (${c.wfhExcessDays} day${c.wfhExcessDays===1?"":"s"})</span><span class="mono" style="color:var(--neg);">−${inr(c.wfhDeduction)}</span></div>`:""}
       ${c.lopDeduction>0?`<div class="calc-line"><span>Loss of Pay (${c.lopDays} day${c.lopDays===1?"":"s"} · ${MONTH_LABEL[month]} has ${c.monthWorkingDays} working days)</span><span class="mono" style="color:var(--neg);">−${inr(c.lopDeduction)}</span></div>`:""}
       <div class="calc-line total"><span>Net pay</span><span class="mono">${inr(c.net)}</span></div>
       <div class="section-label">Payments</div>
@@ -9902,16 +9907,16 @@ function acctCommissions(){
     </table></div>
   </div>`:''}
   <div class="panel">
-    <div class="panel-head" style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px;"><div><h3>Commission by sales person</h3><div class="sub">Expand a name to see every entry and record a payment — partial payments are fine, or settle everything at once${filtered?` · showing ${commissionsMonthFilter==='Today'?'today':monthLabel(commissionsMonthFilter)}, plus what was carried over from before`:''}</div></div><div class="filter-group"><span class="filter-label">Show</span><select class="select-sm" onchange="setCommissionsMonthFilter(this.value)">${dateFilterOptions(commissionSummary.months.map(m=>m+'-01').concat(TODAY), commissionsMonthFilter)}</select></div></div>
+    <div class="panel-head" style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px;"><div><h3>Commission by sales person</h3><div class="sub">Commission plus upsell owed to each sales person. Expand a name to see every entry and record a payment — partial payments are fine, or settle everything at once${filtered?` · showing ${commissionsMonthFilter==='Today'?'today':monthLabel(commissionsMonthFilter)}, plus what was carried over from before`:''}</div></div><div class="filter-group"><span class="filter-label">Show</span><select class="select-sm" onchange="setCommissionsMonthFilter(this.value)">${dateFilterOptions(commissionSummary.months.map(m=>m+'-01').concat(TODAY), commissionsMonthFilter)}</select></div></div>
     <div class="table-wrap"><table class="data" style="min-width:980px;"><thead><tr><th colspan="7" style="padding:0;"><div class="com-grid com-head"><span>Sales Person</span><span class="m">Previous balance</span><span class="m">Earned</span><span class="m">Paid</span><span class="m">Balance</span><span>Status</span><span>Action</span></div></th></tr></thead>
       <tbody>${rows.length?rows.map((r,i)=>{ const owed = r.totalOutstanding; const statusLabel = owed<=0.005?'Settled':(r.paid>0?'Partially Paid':'Outstanding'); return `<tr><td colspan="7" style="padding:0;border-bottom:1px solid var(--line);">
         <details class="report-details" ${openCommissionPeople.has(r.salesPerson)?'open':''} ontoggle="onCommissionToggle(this,${i})">
           <summary class="report-line com-grid">
             <span class="name" style="font-weight:700;color:var(--ink);"><svg class="icon chev" style="width:10px;height:10px"><use href="#i-chevron-right"/></svg>${esc(r.salesPerson)}</span>
             <span class="m mono ${r.previousBalance>0?'warn':'muted'}" title="Unpaid from entries due before this period">${r.previousBalance>0?inr(r.previousBalance):'—'}</span>
-            <span class="m mono">${inr(r.earned)}</span>
+            <span class="m mono">${inr(r.earned)}${r.upsellEarned>0?`<div class="subtext" style="text-align:right;">incl. ${inr(r.upsellEarned)} upsell</div>`:''}</span>
             <span class="m mono muted">${r.paid>0?inr(r.paid):'—'}</span>
-            <span class="m mono" style="${r.balance>0?'color:var(--neg);font-weight:700;':''}">${r.balance>0?inr(r.balance):'—'}</span>
+            <span class="m mono" style="${r.balance>0?'color:var(--neg);font-weight:700;':''}">${r.balance>0?inr(r.balance):'—'}${r.upsellBalance>0?`<div class="subtext" style="text-align:right;font-weight:400;">incl. ${inr(r.upsellBalance)} upsell</div>`:''}</span>
             <span>${pill(statusLabel, owed<=0.005?'pos':'warn')}</span>
             <span style="display:flex;justify-content:flex-start;">${owed>0.005?`<button class="btn btn-sm primary" style="white-space:nowrap;" onclick="event.preventDefault();event.stopPropagation();openSettleCommission(${i})" title="Pay every outstanding entry for ${esc(r.salesPerson)} across ALL months, or an amount applied oldest first"><svg class="icon" style="width:11px;height:11px"><use href="#i-check"/></svg>Settle all · ${inr(owed)} (all months)</button>`:''}</span>
           </summary>
@@ -9927,7 +9932,7 @@ function openSettleCommission(i, month){
   showModal(`
     <div class="modal-head"><h3>Settle commission — ${esc(r.salesPerson)}${month?' · '+esc(monthLabel(month)):''}</h3><button class="modal-close" onclick="closeModal()"><svg class="icon" style="width:14px;height:14px"><use href="#i-x"/></svg></button></div>
     <form id="f-settle-commission"><div class="modal-body">
-      <div class="banner muted"><svg class="icon" style="width:15px;height:15px"><use href="#i-sliders"/></svg><div><b>${inr(owed)}</b> outstanding ${month?'in '+esc(monthLabel(month))+' only':'across all months of'} ${esc(r.salesPerson)}'s commission entries. Each entry gets its own payment record, <b>oldest due date first</b>. Enter less than the full amount to pay only the oldest entries that it covers.</div></div>
+      <div class="banner muted"><svg class="icon" style="width:15px;height:15px"><use href="#i-sliders"/></svg><div><b>${inr(owed)}</b> outstanding ${month?'in '+esc(monthLabel(month))+' only':'across all months of'} ${esc(r.salesPerson)}'s commission and upsell entries. Each entry gets its own payment record, <b>oldest due date first</b>. Enter less than the full amount to pay only the oldest entries that it covers.</div></div>
       <div class="field-row">
         <div><label class="field-label">Amount to pay (₹)</label><input class="field-input" type="number" name="amount" min="1" max="${owed}" step="0.01" required value="${owed}"></div>
         <div><label class="field-label">Date</label><input class="field-input" type="date" name="date" value="${TODAY}" required></div>

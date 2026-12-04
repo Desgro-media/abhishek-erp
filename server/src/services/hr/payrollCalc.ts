@@ -37,12 +37,22 @@ export async function computePayrollRow(employeeId: string, month: string, db: P
   const monthWorkingDays = await workingDaysInMonth(month, db);
   const lopDays = await computeLopDays(employeeId, month, db);
   const perDayRate = monthWorkingDays ? gross / monthWorkingDays : 0;
+
+  // Joined partway through the month (or after it): pay only the working days from the joining date on.
+  // The working days before joining come off at the same per-day rate as LOP.
+  const employee = await db.employee.findUnique({ where: { id: employeeId }, select: { joinedAt: true } });
+  const joinedIso = employee?.joinedAt.toISOString().slice(0, 10) ?? "";
+  const joinedMonth = joinedIso.slice(0, 7);
+  let preJoiningDays = 0;
+  if (joinedMonth > month) preJoiningDays = monthWorkingDays;
+  else if (joinedMonth === month) preJoiningDays = monthWorkingDays - (await workingDaysInMonth(month, db, Number(joinedIso.slice(8, 10))));
+  const preJoiningDeduction = preJoiningDays >= monthWorkingDays ? gross : Math.round(perDayRate * preJoiningDays);
   const lopDeduction = Math.round(perDayRate * lopDays);
 
   const wfhExcessDays = await computeWfhExcessDays(employeeId, month, db);
   const wfhDeduction = Math.round(perDayRate * 0.25 * wfhExcessDays);
 
-  const totalDeductions = pf + pt + advDeduction + lopDeduction + wfhDeduction;
+  const totalDeductions = pf + pt + advDeduction + lopDeduction + wfhDeduction + preJoiningDeduction;
   const net = gross - totalDeductions;
   const paid = entry.payments.reduce((sum, p) => sum + Number(p.amount), 0);
   const balance = Math.max(0, net - paid);
@@ -62,6 +72,9 @@ export async function computePayrollRow(employeeId: string, month: string, db: P
     lopDeduction,
     wfhExcessDays,
     wfhDeduction,
+    joinedAt: joinedIso || null,
+    preJoiningDays,
+    preJoiningDeduction,
     monthWorkingDays,
     totalDeductions,
     net,
