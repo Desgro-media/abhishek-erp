@@ -215,33 +215,34 @@ model Employee {
   employmentStatus EmploymentStatus @default(ACTIVE) @map("employment_status")
   // Last working day — set when notice period starts (still tentative,
   // reversible) and again (final) when departure is confirmed.
-  leavingDate      DateTime?        @db.Date @map("leaving_date")
-  noticeGivenDate  DateTime?        @db.Date @map("notice_given_date")
+  leavingDate      DateTime?        @map("leaving_date") @db.Date
+  noticeGivenDate  DateTime?        @map("notice_given_date") @db.Date
   noticeNote       String?          @map("notice_note")
 
   createdAt DateTime @default(now()) @map("created_at")
   updatedAt DateTime @updatedAt @map("updated_at")
 
-  user                    User?
-  salaryRevisions         SalaryRevision[]
-  attendanceRecords       AttendanceRecord[]
-  leaveRequests           LeaveRequest[]
-  leaveLedgerEntries      LeaveLedgerEntry[]
-  advances                Advance[]
-  payrollEntries          PayrollEntry[]
-  commissionWithdrawals   CommissionWithdrawal[]
-  paymentRequests         PaymentRequest[]
-  withdrawalRequests      WithdrawalRequest[]
+  user                  User?
+  salaryRevisions       SalaryRevision[]
+  attendanceRecords     AttendanceRecord[]
+  leaveRequests         LeaveRequest[]
+  leaveLedgerEntries    LeaveLedgerEntry[]
+  advances              Advance[]
+  payrollEntries        PayrollEntry[]
+  commissionWithdrawals CommissionWithdrawal[]
+  paymentRequests       PaymentRequest[]
+  withdrawalRequests    WithdrawalRequest[]
+  departmentHeads       DepartmentHead[]
+  departmentTeamLeads   DepartmentTeamLead[]
+  programAttendances    HrProgramAttendee[]
+  programFeedback       HrProgramFeedback[]
+  pmClients             Client[]               @relation("PmOwner")
+  clientAssignments     ClientAssignment[]
+  productionWork        ProductionWork[]
+  pmScoreAdjustments    PmScoreAdjustment[]
 
   @@index([dept])
   @@map("employees")
-  departmentHeads DepartmentHead[]
-  departmentTeamLeads DepartmentTeamLead[]
-  programAttendances HrProgramAttendee[]
-  programFeedback    HrProgramFeedback[]
-  pmClients          Client[]             @relation("PmOwner")
-  clientAssignments  ClientAssignment[]
-  pmScoreAdjustments PmScoreAdjustment[]
 }
 
 // Append-only — a correction is a new row, not an edit to history. HR/Admin
@@ -407,23 +408,23 @@ model OpenPosition {
 }
 
 model Candidate {
-  id          String         @id @default(uuid())
-  positionId  String         @map("position_id")
-  position    OpenPosition   @relation(fields: [positionId], references: [id], onDelete: Cascade)
-  name        String
-  phone       String?
-  email       String?
-  stage       CandidateStage @default(APPLIED)
-  appliedDate DateTime       @default(now()) @map("applied_date")
-  archived    Boolean        @default(false)
+  id                 String         @id @default(uuid())
+  positionId         String         @map("position_id")
+  position           OpenPosition   @relation(fields: [positionId], references: [id], onDelete: Cascade)
+  name               String
+  phone              String?
+  email              String?
+  stage              CandidateStage @default(APPLIED)
+  appliedDate        DateTime       @default(now()) @map("applied_date")
+  archived           Boolean        @default(false)
   // Set only when they attached a resume on careers.html (optional there).
   // Stores the generated on-disk filename, never the applicant's own —
   // resumeOriginalName is what HR sees/downloads as, resumeFilename is
   // what's actually on disk (see UPLOADS_DIR in public.controller.ts),
   // keeping the two independent so a hostile filename can't do anything to
   // the filesystem path.
-  resumeFilename     String? @map("resume_filename")
-  resumeOriginalName String? @map("resume_original_name")
+  resumeFilename     String?        @map("resume_filename")
+  resumeOriginalName String?        @map("resume_original_name")
   // HR's private note on the candidate (interview feedback, follow-ups).
   notes              String?
 
@@ -448,9 +449,9 @@ model Notice {
 
 // Singleton config row (id fixed at 1) — HR/Admin-editable leave policy.
 model HrPolicy {
-  id Int @id @default(1)
+  id                     Int      @id @default(1)
   // 0 = Sunday ... 6 = Saturday, matching JS Date#getDay().
-  weeklyOff Int @default(0) @map("weekly_off")
+  weeklyOff              Int      @default(0) @map("weekly_off")
   // Org-wide monthly caps, not annual per-type banks — replaces
   // casual/sick/earnedLeaveDays. Days beyond paidLeavesPerMonth marked
   // ON_LEAVE in Attendance in a given payroll month are a full day's Loss
@@ -459,21 +460,21 @@ model HrPolicy {
   // Computed from Attendance, not LeaveRequest, so a correction to
   // attendance alone stays correct even if the original request isn't
   // touched. Org-wide for now, not per-employee/per-role.
-  paidLeavesPerMonth Int      @default(1) @map("paid_leaves_per_month")
-  paidWfhPerMonth    Int      @default(1) @map("paid_wfh_per_month")
+  paidLeavesPerMonth     Int      @default(1) @map("paid_leaves_per_month")
+  paidWfhPerMonth        Int      @default(1) @map("paid_wfh_per_month")
   // Max unused paid-leave days that roll into the next month. 0 = carry-forward off (the default —
   // nothing changes until HR turns it on). WFH days never carry forward.
-  carryForwardMaxDays Int     @default(0) @map("carry_forward_max_days")
+  carryForwardMaxDays    Int      @default(0) @map("carry_forward_max_days")
   // First month (YYYY-MM) that can receive carried-in days; set automatically to the month after
   // carry-forward is first switched on, so past payrolls are never re-priced.
-  carryForwardStartMonth String? @map("carry_forward_start_month")
+  carryForwardStartMonth String?  @map("carry_forward_start_month")
   // Company default for how a month's net pay is paid out: a list of {percent, day} rows summing to 100,
   // day 1-31 or 0 = last day of the month. Applied when an employee is added to a payroll month; HR/Finance
   // can override it per employee per month. Default = one payment on the last day.
-  payrollDefaultSplit Json   @default("[{\"percent\":100,\"day\":0}]") @map("payroll_default_split")
-  generalNotes       String?  @map("general_notes")
-  leavePayNotes      String?  @map("leave_pay_notes")
-  updatedAt          DateTime @updatedAt @map("updated_at")
+  payrollDefaultSplit    Json     @default("[{\"percent\":100,\"day\":0}]") @map("payroll_default_split")
+  generalNotes           String?  @map("general_notes")
+  leavePayNotes          String?  @map("leave_pay_notes")
+  updatedAt              DateTime @updatedAt @map("updated_at")
 
   @@map("hr_policy")
 }
@@ -483,12 +484,12 @@ model HrPolicy {
 // manages, not an HR policy. Drives the monthly-target bonus computed in
 // services/finance/salesTarget.ts.
 model SalesPolicy {
-  id            Int      @id @default(1)
-  monthlyTarget Decimal  @default(500000) @db.Decimal(12, 2) @map("monthly_target")
-  bonusRate     Decimal  @default(0.10) @db.Decimal(5, 4) @map("bonus_rate")
+  id                      Int      @id @default(1)
+  monthlyTarget           Decimal  @default(500000) @map("monthly_target") @db.Decimal(12, 2)
+  bonusRate               Decimal  @default(0.10) @map("bonus_rate") @db.Decimal(5, 4)
   // A lead whose recorded payments reach this is converted to a client automatically. Admin-only to change.
-  leadConversionThreshold Decimal @default(5000) @db.Decimal(12, 2) @map("lead_conversion_threshold")
-  updatedAt     DateTime @updatedAt @map("updated_at")
+  leadConversionThreshold Decimal  @default(5000) @map("lead_conversion_threshold") @db.Decimal(12, 2)
+  updatedAt               DateTime @updatedAt @map("updated_at")
 
   @@map("sales_policy")
 }
@@ -642,18 +643,18 @@ model InvoiceItem {
 // Append-only — Finance directly confirming money that's already landed.
 // A correction is a new (possibly negative) payment row, never an edit.
 model InvoicePayment {
-  id         String      @id @default(uuid())
-  invoiceId  String      @map("invoice_id")
-  invoice    Invoice     @relation(fields: [invoiceId], references: [id], onDelete: Cascade)
-  amount     Decimal     @db.Decimal(12, 2)
-  paidDate   DateTime    @map("paid_date") @db.Date
-  accountId  String      @map("account_id")
-  account    BankAccount @relation(fields: [accountId], references: [id])
-  note       String?
-  recordedBy String?     @map("recorded_by")
+  id           String      @id @default(uuid())
+  invoiceId    String      @map("invoice_id")
+  invoice      Invoice     @relation(fields: [invoiceId], references: [id], onDelete: Cascade)
+  amount       Decimal     @db.Decimal(12, 2)
+  paidDate     DateTime    @map("paid_date") @db.Date
+  accountId    String      @map("account_id")
+  account      BankAccount @relation(fields: [accountId], references: [id])
+  note         String?
+  recordedBy   String?     @map("recorded_by")
   // How much of this payment Sales tagged as upsell (an extra sale to an existing client). Reporting only.
-  upsellAmount Decimal   @default(0) @db.Decimal(12, 2) @map("upsell_amount")
-  createdAt  DateTime    @default(now()) @map("created_at")
+  upsellAmount Decimal     @default(0) @map("upsell_amount") @db.Decimal(12, 2)
+  createdAt    DateTime    @default(now()) @map("created_at")
 
   // Commission / sales-bonus payables this payment generated — see Payable.sourcePaymentId.
   generatedPayables Payable[]
@@ -675,7 +676,7 @@ model InvoicePendingPayment {
   salesPerson    String?   @map("sales_person")
   note           String?
   approved       Boolean   @default(false)
-  upsellAmount   Decimal   @default(0) @db.Decimal(12, 2) @map("upsell_amount")
+  upsellAmount   Decimal   @default(0) @map("upsell_amount") @db.Decimal(12, 2)
   approvedAt     DateTime? @map("approved_at")
   invoicePayment String?   @map("invoice_payment_id") // set once approved, points at the resulting InvoicePayment.id
   createdAt      DateTime  @default(now()) @map("created_at")
@@ -688,20 +689,20 @@ model InvoicePendingPayment {
 }
 
 model Payable {
-  id          String          @id @default(uuid())
+  id              String          @id @default(uuid())
   // Internal "kind" — still drives commission/bonus automation and reports. Derived server-side from
   // the chosen Chart-of-Accounts liability account for manual entries; to be retired in a follow-up.
-  category    PayableCategory
+  category        PayableCategory
   // The real Liability account in the Chart of Accounts this payable sits on. Nullable only so legacy
   // rows that couldn't be confidently matched stay visible for manual review.
-  accountId   String?         @map("account_id")
-  account     ChartOfAccount? @relation(fields: [accountId], references: [id])
-  payee       String
+  accountId       String?         @map("account_id")
+  account         ChartOfAccount? @relation(fields: [accountId], references: [id])
+  payee           String
   // Only set on Commission-category rows — see commission auto-creation in
   // the invoice/quote payment-approval controllers.
-  salesPerson String?         @map("sales_person")
-  amount      Decimal         @db.Decimal(12, 2)
-  dueAt       DateTime        @map("due_at") @db.Date
+  salesPerson     String?         @map("sales_person")
+  amount          Decimal         @db.Decimal(12, 2)
+  dueAt           DateTime        @map("due_at") @db.Date
   // The approved payment that generated this row (commission / sales bonus). A real FK rather than
   // matching on payee text or recomputing 10%, so editing, splitting or disputing the payable later
   // never detaches it from its payment. Many payables may point at one payment (a split). Null for
@@ -711,9 +712,9 @@ model Payable {
   // The percentage actually applied when this commission / bonus was created (Finance can pick a
   // non-default rate at approval): commission = % of the payment, SALES_BONUS = % of sales past target.
   // Stored, never re-derived from amounts. Null on older rows whose rate can't be told for certain.
-  commissionRate Decimal?     @db.Decimal(7, 4) @map("commission_rate")
-  createdAt   DateTime        @default(now()) @map("created_at")
-  updatedAt   DateTime        @updatedAt @map("updated_at")
+  commissionRate  Decimal?        @map("commission_rate") @db.Decimal(7, 4)
+  createdAt       DateTime        @default(now()) @map("created_at")
+  updatedAt       DateTime        @updatedAt @map("updated_at")
 
   payments PayablePayment[]
 
@@ -1043,18 +1044,19 @@ model Client {
   quotes   Quote[]
   tasks    ClientTask[]
 
-  adAccess      ClientAdAccess?
-  campaignBrief ClientCampaignBrief?
-  brandAssets   ClientBrandAsset[]
-  meetings      ClientMeeting[]
-  adMetrics     ClientAdMetric[]
-  webDetails    ClientWebDetails?
+  adAccess       ClientAdAccess?
+  campaignBrief  ClientCampaignBrief?
+  brandAssets    ClientBrandAsset[]
+  meetings       ClientMeeting[]
+  adMetrics      ClientAdMetric[]
+  webDetails     ClientWebDetails?
+  feedback       ClientFeedback[]
+  feedbackLinks  ClientFeedbackLink[]
+  reportLink     ClientReportLink?
+  assignments    ClientAssignment[]
+  productionWork ProductionWork[]
 
   @@map("clients")
-  feedback      ClientFeedback[]
-  feedbackLinks ClientFeedbackLink[]
-  reportLink    ClientReportLink?
-  assignments   ClientAssignment[]
 }
 
 // Who handles a client in a service department (every service department, Performance Marketing included). One row per
@@ -1133,11 +1135,11 @@ model Lead {
   // null (never set — default New). The backfill only ever touches null rows and can undo only its own.
   stageSetBy     String?   @map("stage_set_by")
 
-  quotes   Quote[]
-  payments LeadPayment[]
+  quotes        Quote[]
+  payments      LeadPayment[]
+  salesMeetings SalesMeeting[]
 
   @@map("leads")
-  salesMeetings SalesMeeting[]
 }
 
 enum QuoteStatus {
@@ -1230,26 +1232,26 @@ enum ClientTaskStatus {
 }
 
 model ClientTask {
-  id         String           @id @default(uuid())
-  clientId   String           @map("client_id")
-  client     Client           @relation(fields: [clientId], references: [id], onDelete: Cascade)
-  title      String
-  assignedTo String?          @map("assigned_to")
+  id              String           @id @default(uuid())
+  clientId        String           @map("client_id")
+  client          Client           @relation(fields: [clientId], references: [id], onDelete: Cascade)
+  title           String
+  assignedTo      String?          @map("assigned_to")
   // Stable link to the assignee's login; assignedTo stays as the display name only. Null = no ERP login / legacy unmatched name.
-  assigneeUserId  String?     @map("assignee_user_id")
-  createdByUserId String?     @map("created_by_user_id")
-  dueAt      DateTime         @map("due_at") @db.Date
-  status     ClientTaskStatus @default(TODO)
-  revisions  Int              @default(0)
-  doneAt     DateTime?        @map("done_at")
-  createdAt  DateTime         @default(now()) @map("created_at")
-  updatedAt  DateTime         @updatedAt @map("updated_at")
+  assigneeUserId  String?          @map("assignee_user_id")
+  createdByUserId String?          @map("created_by_user_id")
+  dueAt           DateTime         @map("due_at") @db.Date
+  status          ClientTaskStatus @default(TODO)
+  revisions       Int              @default(0)
+  doneAt          DateTime?        @map("done_at")
+  createdAt       DateTime         @default(now()) @map("created_at")
+  updatedAt       DateTime         @updatedAt @map("updated_at")
 
   // Service-board cards (Client > Services). All null/empty on an ordinary task. `stage` is a column of that service's board
   // and always agrees with `status`; project* tie together the tasks one "Start project" created.
   service        String?
   stage          String?
-  taskType       String?  @map("task_type")
+  taskType       String?   @map("task_type")
   platforms      String[]
   startAt        DateTime? @map("start_at") @db.Date
   maxDays        Int?      @map("max_days")
@@ -1262,7 +1264,8 @@ model ClientTask {
   cycle          String?
   retained       Boolean?
 
-  attachments TaskAttachment[]
+  attachments    TaskAttachment[]
+  productionWork ProductionWork[]
 
   @@index([assigneeUserId])
   @@index([clientId, service])
@@ -1296,18 +1299,18 @@ enum ContentStage {
 }
 
 model ContentItem {
-  id        String       @id @default(uuid())
-  title     String
+  id             String       @id @default(uuid())
+  title          String
   // Free-text in the old prototype (a <select> with hardcoded options, no
   // central enum) — kept as a plain string rather than inventing a rigid
   // enum for a field the UI already treats as open-ended.
-  type      String
-  platforms String[]
-  assignee  String?
-  assigneeUserId String?  @map("assignee_user_id")
-  stage     ContentStage @default(IDEA)
-  dueAt     DateTime     @map("due_at") @db.Date
-  notes     String?
+  type           String
+  platforms      String[]
+  assignee       String?
+  assigneeUserId String?      @map("assignee_user_id")
+  stage          ContentStage @default(IDEA)
+  dueAt          DateTime     @map("due_at") @db.Date
+  notes          String?
 
   createdAt DateTime @default(now()) @map("created_at")
   updatedAt DateTime @updatedAt @map("updated_at")
@@ -1375,17 +1378,17 @@ model ClientAdAccess {
 // One row per client. Budget is free text on purpose ("AED 15,000 / month") — clients budget in
 // different currencies and cadences.
 model ClientCampaignBrief {
-  id        String  @id @default(uuid())
-  clientId  String  @unique @map("client_id")
-  client    Client  @relation(fields: [clientId], references: [id], onDelete: Cascade)
-  objective String?
-  audience  String?
-  budget    String?
+  id             String   @id @default(uuid())
+  clientId       String   @unique @map("client_id")
+  client         Client   @relation(fields: [clientId], references: [id], onDelete: Cascade)
+  objective      String?
+  audience       String?
+  budget         String?
   // Performance Marketing: the cost per lead the client's ads should stay at or under (client's ad currency), and how the
   // campaign is running ("Running" | "Learning" | "Paused" | "Stopped").
   targetCpl      Decimal? @map("target_cpl") @db.Decimal(12, 2)
   campaignStatus String?  @map("campaign_status")
-  updatedBy String  @map("updated_by")
+  updatedBy      String   @map("updated_by")
 
   createdAt DateTime @default(now()) @map("created_at")
   updatedAt DateTime @updatedAt @map("updated_at")
@@ -1590,19 +1593,19 @@ model DepartmentTeamLead {
 // (Improve / Optimise / Introduce). One plan per department per day; unfinished items are carried into the next.
 // The head's name is stored as filed, so history survives a change of head.
 model ActionPlan {
-  id             String    @id @default(uuid())
-  dept           String
-  headName       String    @map("head_name")
-  date           DateTime  @db.Date
+  id            String   @id @default(uuid())
+  dept          String
+  headName      String   @map("head_name")
+  date          DateTime @db.Date
   // "HH:MM" wall-clock time it was filed.
-  submittedAt    String    @map("submitted_at")
-  focus          String
-  research       String    @default("")
+  submittedAt   String   @map("submitted_at")
+  focus         String
+  research      String   @default("")
   // A decision the head needs from leadership; null when nothing is pending.
-  needsQuestion  String?   @map("needs_question")
-  needsResolved  Boolean   @default(false) @map("needs_resolved")
-  createdAt      DateTime  @default(now()) @map("created_at")
-  updatedAt      DateTime  @updatedAt @map("updated_at")
+  needsQuestion String?  @map("needs_question")
+  needsResolved Boolean  @default(false) @map("needs_resolved")
+  createdAt     DateTime @default(now()) @map("created_at")
+  updatedAt     DateTime @updatedAt @map("updated_at")
 
   items    ActionPlanItem[]
   comments ActionPlanComment[]
@@ -1703,28 +1706,28 @@ model ClientFeedbackLink {
 // An HR program (team building, upskilling or training). HR plans them month by month, then closes each one out with who
 // attended, what it cost and what came of it. Attendees (and only they) can rate it for 14 days afterwards.
 model HrProgram {
-  id          String    @id @default(uuid())
+  id          String   @id @default(uuid())
   title       String
   // Team Building | Upskilling | Training
   type        String
   // Planned | Confirmed | Completed | Cancelled
-  status      String    @default("Planned")
-  date        DateTime  @db.Date
-  time        String    @default("")
-  duration    String    @default("")
+  status      String   @default("Planned")
+  date        DateTime @db.Date
+  time        String   @default("")
+  duration    String   @default("")
   // In office | Offsite | Online
-  mode        String    @default("In office")
-  venue       String    @default("")
-  facilitator String    @default("")
+  mode        String   @default("In office")
+  venue       String   @default("")
+  facilitator String   @default("")
   // ["All"] or a list of departments invited.
   audience    String[]
-  objective   String    @default("")
-  budget      Decimal   @default(0) @db.Decimal(12, 2)
-  spent       Decimal   @default(0) @db.Decimal(12, 2)
-  outcome     String    @default("")
-  createdBy   String    @map("created_by")
-  createdAt   DateTime  @default(now()) @map("created_at")
-  updatedAt   DateTime  @updatedAt @map("updated_at")
+  objective   String   @default("")
+  budget      Decimal  @default(0) @db.Decimal(12, 2)
+  spent       Decimal  @default(0) @db.Decimal(12, 2)
+  outcome     String   @default("")
+  createdBy   String   @map("created_by")
+  createdAt   DateTime @default(now()) @map("created_at")
+  updatedAt   DateTime @updatedAt @map("updated_at")
 
   attendees HrProgramAttendee[]
   feedback  HrProgramFeedback[]
@@ -1798,7 +1801,7 @@ model ClientReportLink {
 // leadership). Followers is the only required figure; reach and engagements feed the Marketing Score.
 model SocialStat {
   id            String   @id @default(uuid())
-  month         String   // YYYY-MM
+  month         String // YYYY-MM
   platform      String
   followers     Int
   reach         Int      @default(0)
@@ -1890,33 +1893,33 @@ model ClientWebDetails {
 // The Google Sheet the performance team keeps their Meta leads in (one row, id 1), set up from Marketing > Leads.
 // The ERP reads it on a timer and turns new rows into Leads. Reading needs the sheet shared "Anyone with the link: Viewer".
 model LeadSheetConfig {
-  id         Int       @id @default(1)
-  sheetId    String?   @map("sheet_id")
-  autoSync   Boolean   @default(false) @map("auto_sync")
+  id              Int       @id @default(1)
+  sheetId         String?   @map("sheet_id")
+  autoSync        Boolean   @default(false) @map("auto_sync")
   // Only rows created on or after this day are imported, so connecting a sheet full of old, already-worked leads
   // doesn't flood the Open queue. Defaults to the day it was connected.
-  importFrom DateTime? @map("import_from") @db.Date
-  lastSyncAt DateTime? @map("last_sync_at")
-  lastSummary Json?    @map("last_summary")
+  importFrom      DateTime? @map("import_from") @db.Date
+  lastSyncAt      DateTime? @map("last_sync_at")
+  lastSummary     Json?     @map("last_summary")
   // Set after the first sync following the "tab name = service" change, which files already-imported leads under their tab's name once.
-  tabNamesApplied Boolean @default(false) @map("tab_names_applied")
-  updatedAt  DateTime  @updatedAt @map("updated_at")
+  tabNamesApplied Boolean   @default(false) @map("tab_names_applied")
+  updatedAt       DateTime  @updatedAt @map("updated_at")
 
   @@map("lead_sheet_config")
 }
 
 // One tab of that sheet and the ERP service its leads belong to. service null = skip this tab.
 model LeadSheetTab {
-  id        String  @id @default(uuid())
-  gid       String  @unique
-  name      String
-  service   String?
+  id         String  @id @default(uuid())
+  gid        String  @unique
+  name       String
+  service    String?
   // The ERP department this tab's service belongs to (Performance Marketing, Web Development…), so Meta Ads can
   // show leads and spend per department. Null = not set yet.
   department String?
-  lastRows  Int     @default(0) @map("last_rows")
-  lastError String? @map("last_error")
-  position  Int     @default(0)
+  lastRows   Int     @default(0) @map("last_rows")
+  lastError  String? @map("last_error")
+  position   Int     @default(0)
 
   @@map("lead_sheet_tabs")
 }
@@ -1937,4 +1940,50 @@ model PmScoreAdjustment {
 
   @@unique([employeeId, month])
   @@map("pm_score_adjustments")
+}
+
+// Production: one shoot or edit done by one person, counted toward their monthly video target once the client's SMM (a
+// Production handler of the client), the head or leadership approves it. Logged when the card's assignee marks their step
+// Done while the card is in a shoot (Production) or Edit column, or added by hand ("Add work") for work done off the board.
+// The month is the month of doneDate (first submitted, IST); on time = doneDate on or before dueDate.
+enum ProductionWorkKind {
+  SHOOT
+  EDIT
+}
+
+enum ProductionWorkStatus {
+  SUBMITTED
+  APPROVED
+  REDO
+}
+
+model ProductionWork {
+  id         String               @id @default(uuid())
+  clientId   String               @map("client_id")
+  client     Client               @relation(fields: [clientId], references: [id], onDelete: Cascade)
+  taskId     String?              @map("task_id")
+  task       ClientTask?          @relation(fields: [taskId], references: [id], onDelete: SetNull)
+  employeeId String               @map("employee_id")
+  employee   Employee             @relation(fields: [employeeId], references: [id], onDelete: Cascade)
+  kind       ProductionWorkKind
+  title      String
+  videos     Int                  @default(1)
+  dueDate    DateTime?            @map("due_date") @db.Date
+  doneDate   DateTime             @map("done_date") @db.Date
+  status     ProductionWorkStatus @default(SUBMITTED)
+  // Times a re-edit was asked for.
+  redos      Int                  @default(0)
+  note       String?
+  link       String?
+  // Added by hand rather than logged from a board card.
+  added      Boolean              @default(false)
+  reviewedBy String?              @map("reviewed_by")
+  reviewedAt DateTime?            @map("reviewed_at")
+  createdAt  DateTime             @default(now()) @map("created_at")
+  updatedAt  DateTime             @updatedAt @map("updated_at")
+
+  @@index([employeeId, doneDate])
+  @@index([clientId, doneDate])
+  @@index([taskId])
+  @@map("production_work")
 }

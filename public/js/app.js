@@ -2678,7 +2678,7 @@ function openAssignClientHandler(d, clientId){
     e.preventDefault();
     try{
       await apiJson(`/api/departments/${encodeURIComponent(d)}/clients/${clientId}/handler`, {method:"PUT", headers:{"Content-Type":"application/json"}, body:JSON.stringify({employeeIds:pickedHandlers(e.target)})});
-      await Promise.all([loadDeptSummary(d), d===PM_DEPT?loadPmTracking():null]); closeModal(); toast("Saved"); render();
+      await Promise.all([loadDeptSummary(d), d===PM_DEPT?loadPmTracking():null, d===PROD_DEPT?loadProdOverview():null]); closeModal(); toast("Saved"); render();
     }catch(err){ toast(err.message || "Couldn't save"); }
   });
 }
@@ -2692,6 +2692,7 @@ function deptPage(d){
   const showToday = s.team.some(e=>attendanceToday[e.id] || e.today);
   const headActions = `${head && isLeadershipRole(currentUser) ? `<button class="btn btn-sm ghost" onclick="setSub('workspace','plans')">Action plans</button>` : (head && currentUser.name===head ? `<button class="btn btn-sm ghost" onclick="setSub('workspace','plan')">My action plan</button>` : '')}${isLeadershipRole(currentUser)?`<button class="btn btn-sm ghost" onclick="openAssignDeptHead('${esc(d)}')">${head?'Change head':'Assign head'}</button><button class="btn btn-sm ghost" onclick="openAssignDeptTeamLeads('${esc(d)}')">Team leads</button>`:''}`;
   if(d===PM_DEPT) return pmDeptPageHTML(s, headActions);
+  if(d===PROD_DEPT) return prodDeptPageHTML(s, headActions);
   if(d==="Sales" && salesOverviewData) return salesOverviewPageHTML(headActions);
   const header = `<div class="panel" style="padding:16px 18px;display:flex;flex-wrap:wrap;gap:18px;align-items:center;justify-content:space-between;">
     <div style="display:flex;align-items:center;gap:12px;"><div class="mini-avatar" style="width:40px;height:40px;font-size:13px;">${head?initials(head):'—'}</div><div><div class="kpi-label">Department head</div><div style="font-weight:800;font-size:14px;">${head?esc(head):'Not assigned'}</div></div></div>
@@ -3011,6 +3012,289 @@ function pmPersonPageHTML(){
   const picker = `<button class="btn btn-sm ghost" onclick="pmClosePerson()">← Department</button>${people.length?`<select class="field-input" style="width:auto;padding:5px 8px;font-size:12px;" aria-label="Person" onchange="pmOpenPerson(this.value)">${people.map(p=>`<option value="${p.employeeId}" ${p.employeeId===pmViewId?'selected':''}>${esc(p.name)}</option>`).join('')}</select>`:''}`;
   if(!t) return `<div class="panel" style="padding:14px 18px;display:flex;gap:8px;">${picker}</div><div class="empty">Loading…</div>`;
   return `<div class="banner" style="align-items:center;background:var(--surface-sunk);color:var(--ink);"><div style="flex:1;font-size:12.5px;">You're seeing what <b>${esc(t.scorecard[0]?t.scorecard[0].name:'')}</b> sees under My Workspace → My Score.</div></div>` + pmPersonViewHTML(t, picker);
+}
+
+/* ===================== PRODUCTION =====================
+   Department page (Departments → Production), each person's own view (My Workspace → My Score for Production members;
+   the head opens anyone's), the work log (approve / ask for a re-edit / add work) and targets. Data: /api/departments/production. */
+const PROD_DEPT = "Production";
+let prodMonth = TODAY.slice(0,7), prodData = null, prodMine = null, prodViewId = null, prodPerson = null, prodTab = 'open', prodFilter = 'All';
+async function loadProdOverview(){ prodData = await apiJson(`/api/departments/production/overview?month=${prodMonth}`); }
+async function loadProdMine(){ prodMine = await apiJson(`/api/departments/production/overview?month=${prodMonth}&mine=1`); }
+async function loadProdPerson(){ prodPerson = prodViewId ? await apiJson(`/api/departments/production/overview?month=${prodMonth}&employee=${prodViewId}`) : null; }
+function isProdMember(u){ return !!u && !u.isClient && (u.dept===PROD_DEPT || headDeptOf(u.name)===PROD_DEPT); }
+function prodReload(){ return nav.module==='workspace' ? loadProdMine() : Promise.all([loadProdOverview(), loadProdPerson()]); }
+function prodSetMonth(m){ prodMonth = m; prodReload().then(render).catch(err=>toast(err.message||"Couldn't load")); }
+function prodMonthSelect(){ return `<select class="field-input" style="width:auto;padding:5px 8px;font-size:12px;" aria-label="Month" onchange="prodSetMonth(this.value)">${pmMonthOptions().map(m=>`<option value="${m}" ${m===prodMonth?'selected':''}>${monthLabel(m)}</option>`).join('')}</select>`; }
+function prodOpenPerson(id){ prodViewId = id; prodPerson = null; render(); window.scrollTo(0,0); loadProdPerson().then(render).catch(err=>{ prodViewId = null; toast(err.message||"Couldn't load"); render(); }); }
+function prodClosePerson(){ prodViewId = null; prodPerson = null; render(); }
+function prodSetFilter(id){ prodFilter = prodFilter===id ? 'All' : id; render(); }
+const prodColor = p => p>=100 ? 'var(--pos)' : p>=50 ? 'var(--ink)' : 'var(--neg)';
+const prodBar = p => `<div class="bar-track" style="height:10px;"><div class="bar-fill" style="width:${Math.min(100,Math.max(0,p))}%;background:${prodColor(p)};"></div></div>`;
+const prodParts = p => (p.parts||[]).map(x=>({label:`${x.label} · ${x.w}%`, v:x.v, off:x.v==null, mark:x.v==null?'—':Math.round(x.v*100)+'%', detail:x.detail}));
+const PROD_KIND = {SHOOT:'Shoot', EDIT:'Edit'};
+const prodKindPill = k => k ? `<span class="pill ${k==='SHOOT'?'blue':'warn'}" style="font-size:10.5px;">${PROD_KIND[k]||k}</span>` : `<span class="pill neutral" style="font-size:10.5px;">Card</span>`;
+
+// Work waiting for approval: approve, or send back with a note.
+function prodApprovalsHTML(list, title){
+  if(!list || !list.length) return '';
+  return `<div class="panel"><div class="panel-head"><div><h3>${title||'Waiting for approval'} · ${list.length}</h3><div class="sub">Approved work counts toward the person's video target.</div></div></div>
+    <div class="table-wrap"><table class="data"><thead><tr><th>Work</th><th>Client</th><th>By</th><th>Done</th><th class="num">Videos</th><th></th></tr></thead><tbody>
+    ${list.map(w=>`<tr><td>${prodKindPill(w.kind)} <b style="font-size:12.5px;">${esc(w.title)}</b>${w.added?'<div class="subtext">added by hand</div>':''}${w.redos?`<div class="subtext">resubmitted after ${w.redos} re-edit${w.redos===1?'':'s'}</div>`:''}${w.link?`<div class="subtext"><a href="${esc(w.link)}" target="_blank" rel="noopener">Open link</a></div>`:''}</td>
+      <td>${esc(w.client)}</td><td>${esc(w.person)}</td>
+      <td style="white-space:nowrap;">${fmtDateShort(w.done)}${w.due&&w.done>w.due?` <span class="neg" style="font-size:11px;font-weight:700;">late</span>`:''}</td>
+      <td class="num mono">${w.videos}</td>
+      <td class="num" style="white-space:nowrap;"><button class="btn btn-sm ghost" onclick="prodRedo('${w.id}')">Re-edit</button> <button class="btn btn-sm primary" onclick="prodApprove('${w.id}')">Approve</button></td></tr>`).join('')}
+    </tbody></table></div></div>`;
+}
+async function prodApprove(id){
+  try{ await apiJson(`/api/departments/production/work/${id}`, {method:'PUT', headers:{'Content-Type':'application/json'}, body:JSON.stringify({action:'approve'})}); await prodReload(); toast('Approved'); render(); }
+  catch(err){ toast(err.message||"Couldn't approve"); }
+}
+function prodRedo(id){
+  showModal(`<div class="modal-head"><h3>Ask for a re-edit</h3><button class="modal-close" onclick="closeModal()"><svg class="icon" style="width:14px;height:14px"><use href="#i-x"/></svg></button></div>
+    <form id="f-prod-redo"><div class="modal-body"><div><label class="field-label" for="pr-note">What needs changing?</label><textarea class="field-input" id="pr-note" name="note" rows="3" maxlength="500" required placeholder="e.g. Client asked for a shorter intro"></textarea>
+    <div class="subtext">It goes back to their task list. Re-edits count against "approved first time".</div></div></div>
+    <div class="modal-foot"><div></div><div style="display:flex;gap:8px;"><button type="button" class="btn ghost" onclick="closeModal()">Cancel</button><button type="submit" class="btn primary">Send back</button></div></div></form>`);
+  document.getElementById('f-prod-redo').addEventListener('submit', async e=>{
+    e.preventDefault();
+    try{ await apiJson(`/api/departments/production/work/${id}`, {method:'PUT', headers:{'Content-Type':'application/json'}, body:JSON.stringify({action:'redo', note:new FormData(e.target).get('note')})}); await prodReload(); closeModal(); toast('Sent back for a re-edit'); render(); }
+    catch(err){ toast(err.message||"Couldn't send it back"); }
+  });
+}
+
+function prodDeptPageHTML(s, actions){
+  if(prodViewId) return prodPersonPageHTML();
+  const t = prodData;
+  if(!t) return `<div class="empty">Loading Production…</div>`;
+  const money = t.canSeeMoney, T = t.targets, D = t.dept, P = monthLabel(prevMonth(t.month)).split(' ')[0], M = monthLabel(t.month).split(' ')[0];
+  const by = r => t.people.filter(p=>p.role===r);
+  const smm = by('SMM'), ed = by('Editor'), vg = by('Videographer'), wr = by('Writer'), other = by('Other');
+  const n = (k, one, many) => k ? `${k} ${k===1?one:many}` : '';
+  const sc = D.score;
+  const parts = sc ? sc.parts.map(p=>({label:p.label, v:p.v, off:p.v==null, mark:p.v==null?'n/a':Math.round(p.v*p.w)+'/'+p.w, detail:p.detail})) : [];
+  const pct = money && D.target ? Math.round(100*D.collected/D.target) : null;
+  const header = `<div class="panel" style="padding:18px;">
+    <div style="display:flex;flex-wrap:wrap;gap:12px;align-items:center;justify-content:space-between;">
+      <div><h2 style="margin:0;font-size:20px;">${esc(PROD_DEPT)}</h2><div class="subtext">Head: ${s.head?esc(s.head):'not assigned'} · ${[n(smm.length,'SMM','SMMs'), n(ed.length,'editor','editors'), n(vg.length,'videographer','videographers'), n(wr.length,'writer','writers')].filter(Boolean).join(' · ')} · ${D.clients} client${D.clients===1?'':'s'}</div></div>
+      <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;">${prodMonthSelect()}${t.canManage?`<button class="btn btn-sm primary" onclick="prodOpenTargets()">Set targets</button>`:''}${actions}</div>
+    </div>
+    <div class="subtext" style="margin-top:8px;">Targets: ${money?shortInr(T.revenue)+' revenue · ':''}+${T.growth}% clients · ${T.editor} videos per editor · ${T.videographer} videos per videographer</div>
+    ${money?`<div style="margin-top:14px;"><div style="display:flex;align-items:baseline;justify-content:space-between;gap:10px;flex-wrap:wrap;"><div><span class="subtext">Revenue collected</span><div class="mono" style="font-size:26px;font-weight:800;">${inr(D.collected)} <span class="subtext" style="font-size:13px;font-weight:400;">of ${inr(D.target)}</span></div></div>${pct!=null?`<div class="mono" style="font-size:22px;font-weight:800;color:${prodColor(pct)};">${pct}%</div>`:''}</div>
+      ${pct!=null?prodBar(pct):''}<div style="display:flex;justify-content:space-between;font-size:11.5px;color:var(--ink-soft);margin-top:5px;"><span>${D.edited} videos edited · ${D.shot} shot</span><span>${D.target>D.collected?inr(D.target-D.collected)+' to go':'Target reached'}</span></div></div>`
+      :`<div class="subtext" style="margin-top:10px;">${D.edited} videos edited · ${D.shot} shot in ${M}</div>`}
+    ${sc?pmScoreHeadHTML(sc.score, D.prevScore, P, parts):''}
+  </div>`;
+
+  const scoreCell = p => `<div style="text-align:right;"><b class="mono" style="display:block;font-size:20px;">${p.score??'—'}</b><span style="font-size:10.5px;color:var(--ink-faint);">${p.prevScore!=null?`${P} ${p.prevScore}`:'score'}</span></div>`;
+  const row = (p, body) => `<div class="row-click" onclick="prodOpenPerson('${p.employeeId}')" style="display:grid;grid-template-columns:minmax(150px,200px) 1fr 70px;gap:14px;align-items:center;padding:12px 0;border-bottom:1px solid var(--line);cursor:pointer;">
+    <div><b style="display:block;font-size:13.5px;">${esc(p.name)}</b><span style="font-size:11.5px;color:var(--ink-faint);">${esc(p.title||p.role)}${p.roleSetByHand?' · role set by hand':''}</span></div><div>${body}</div>${scoreCell(p)}</div>`;
+  const smmRow = p => { const tg = p.target||0, pc = money && tg ? Math.round(100*p.collected/tg) : null, g = p.prevClients!=null ? p.clients-p.prevClients : null;
+    return row(p, `${pc!=null?prodBar(pc):''}<div style="display:flex;justify-content:space-between;gap:8px;flex-wrap:wrap;font-size:11.5px;color:var(--ink-soft);margin-top:5px;"><span>${money?`<b>${shortInr(p.collected)}</b> of ${tg?shortInr(tg):'no target'} · `:''}${p.clients} client${p.clients===1?'':'s'}${p.rating!=null?` · ${p.rating.toFixed(1)}★`:''}</span><span>${g==null?'':`${g>=0?'+':''}${g} clients vs ${P}`}</span></div>`); };
+  const makerRow = p => { const tg = p.target||0, pc = tg ? Math.round(100*p.done/tg) : 0;
+    return row(p, `${prodBar(pc)}<div style="display:flex;justify-content:space-between;gap:8px;flex-wrap:wrap;font-size:11.5px;color:var(--ink-soft);margin-top:5px;"><span>${p.shot&&p.edited?`${p.shot} shot + ${p.edited} edited = `:''}<b>${p.done}</b> of ${tg} videos${p.pending?` · ${p.pending} waiting`:''}</span><span>${p.onTime==null?'':p.onTime+'% on time'}${p.edited||p.reedits?` · ${p.reedits} re-edit${p.reedits===1?'':'s'}`:''}</span></div>`); };
+  const grp = (label, list, fn) => list.length ? `<div class="kpi-label" style="margin:16px 0 2px;">${label}</div>${[...list].sort((a,b)=>(b.score??-1)-(a.score??-1)).map(fn).join('')}` : '';
+  const team = `<div class="panel"><div class="panel-head"><div><h3>Team vs target</h3><div class="sub">Click a person to open their view. Score on the right, ${P} underneath.</div></div></div><div class="panel-body" style="padding-top:0;">
+    ${grp('SMMs · revenue collected', smm, smmRow)}${grp('Editors · videos edited', ed, makerRow)}${grp('Videographers · videos shot + edited', vg, makerRow)}
+    ${wr.length?`<div class="kpi-label" style="margin:16px 0 2px;">Content writers</div>${wr.map(p=>`<div style="padding:10px 0;border-bottom:1px solid var(--line);font-size:13px;"><b>${esc(p.name)}</b> <span class="subtext">· paid per script, not scored</span></div>`).join('')}`:''}
+    ${other.length?`<div class="kpi-label" style="margin:16px 0 2px;">No role yet</div>${other.map(p=>`<div style="padding:10px 0;border-bottom:1px solid var(--line);font-size:13px;"><b>${esc(p.name)}</b> <span class="subtext">· ${esc(p.title)} — ${t.canManage?'set their role under Set targets':'the head sets their role'} to score them</span></div>`).join('')}`:''}
+    <div class="kpi-label" style="margin:18px 0 6px;">How scores work</div>
+    <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:10px;">
+      ${[['SMM','Revenue vs target 50% · Client satisfaction 30% · Client growth 20%'],['Editor','Videos vs target 50% · On time 30% · Approved without re-edit 20%'],['Videographer','Videos shot + edited vs target 60% · On time 40%'],['Department','Revenue vs target 50% · Client satisfaction 30% · Client growth 20%']].map(([a,b])=>`<div style="background:var(--surface-sunk);border-radius:10px;padding:10px 12px;font-size:12px;color:var(--ink-soft);"><b style="display:block;color:var(--ink);font-size:12.5px;">${a}</b>${b}</div>`).join('')}
+    </div>
+    <div class="subtext" style="margin-top:8px;">Videos count once the client's SMM approves them. Shoots and edits both count toward a person's video target, whatever their role. Targets are paced through the month in progress. A client shared by several SMMs splits its revenue equally. Each part is capped at 100%; a part with nothing to measure is left out and the rest scaled up.</div>
+  </div></div>`;
+
+  const sum = deptSummaries[PROD_DEPT], canAssign = sum && sum.canAssign;
+  const handlersOf = c => { const x = sum && sum.clients.find(y=>y.id===c.id); return x ? (x.handlers||x.handledBy) : c.handlers; };
+  const rows = t.clients.filter(c=>prodFilter==='All' || (c.handlers||[]).some(h=>h.id===prodFilter)).sort((a,b)=>(b.collected||0)-(a.collected||0) || a.name.localeCompare(b.name));
+  const chips = `<div style="display:flex;gap:6px;flex-wrap:wrap;">${[{employeeId:'All', name:'All'}].concat(smm).map(p=>`<button class="btn btn-sm ${prodFilter===p.employeeId?'primary':'ghost'}" onclick="prodSetFilter('${p.employeeId}')">${esc(p.name.split(' ')[0])}</button>`).join('')}</div>`;
+  const clientsHTML = `<div class="panel"><div class="panel-head" style="flex-wrap:wrap;gap:10px;"><div><h3>Clients</h3><div class="sub">Every active Production client, including those with no payment this month.</div></div>${smm.length?chips:''}</div>
+    <div class="table-wrap"><table class="data"><thead><tr><th>Client</th><th>Handled by</th><th class="num">Rating</th><th class="num">Edited</th><th class="num">Shot</th>${money?'<th class="num">Collected</th>':''}</tr></thead><tbody>
+    ${rows.map(c=>`<tr class="row-click" ${clientById(c.id)?`onclick="goToClient('${c.id}')"`:''}><td style="font-weight:700;">${esc(c.name)}</td>
+      <td><div style="display:flex;align-items:center;gap:6px;white-space:nowrap;"><div>${handledByHTML(handlersOf(c))}</div>${canAssign?`<button class="btn btn-sm ghost" style="padding:2px 6px;" title="Change who handles this client" onclick="event.stopPropagation();openAssignClientHandler('${esc(PROD_DEPT)}','${c.id}')"><svg class="icon" style="width:11px;height:11px"><use href="#i-edit"/></svg></button>`:''}</div></td>
+      <td class="num">${c.rating!=null?c.rating+' ★':'<span class="faint">—</span>'}</td><td class="num mono">${c.edited||'<span class="faint">—</span>'}</td><td class="num mono">${c.shot||'<span class="faint">—</span>'}</td>
+      ${money?`<td class="num">${c.collected?`<b class="mono">${inr(c.collected)}</b>`:pill('No payment this month','warn')}</td>`:''}</tr>`).join('') || `<tr><td colspan="6"><div class="empty">No clients.</div></td></tr>`}</tbody>
+    ${rows.length?`<tfoot><tr style="font-weight:700;background:var(--surface-sunk);"><td>${rows.length} client${rows.length===1?'':'s'}</td><td></td><td></td><td class="num mono">${rows.reduce((a,c)=>a+c.edited,0)}</td><td class="num mono">${rows.reduce((a,c)=>a+c.shot,0)}</td>${money?`<td class="num mono">${inr(rows.reduce((a,c)=>a+(c.collected||0),0))}</td>`:''}</tr></tfoot>`:''}
+    </table></div></div>`;
+  return header + prodApprovalsHTML(t.approvals) + team + clientsHTML;
+}
+
+// One person's view: what they see under My Workspace → My Score.
+function prodPersonViewHTML(t, top){
+  const p = t.person;
+  if(!p) return `<div class="panel" style="padding:14px 18px;display:flex;gap:8px;align-items:center;flex-wrap:wrap;">${top||''}${prodMonthSelect()}</div><div class="empty">Nothing in Production for ${monthLabel(t.month)} yet.</div>`;
+  const M = monthLabel(t.month).split(' ')[0], cur = t.month===TODAY.slice(0,7), Pm = monthLabel(prevMonth(t.month)).split(' ')[0];
+  const smm = p.role==='SMM', maker = p.role==='Editor' || p.role==='Videographer', you = t.mine;
+  const hist = t.history || [];
+  const header = `<div class="panel" style="padding:18px;">
+    <div style="display:flex;flex-wrap:wrap;gap:12px;align-items:center;justify-content:space-between;">
+      <div><h2 style="margin:0;font-size:20px;">${esc(p.name)}</h2><div class="subtext">${esc(p.title||p.role)} · ${esc(PROD_DEPT)} · ${monthLabel(t.month)}</div></div>
+      <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;">${top||''}${prodMonthSelect()}</div>
+    </div>
+    ${smm||maker?pmScoreHeadHTML(p.score, p.prevScore, Pm, prodParts(p)):`<div class="subtext" style="margin-top:10px;">${p.role==='Writer'?'Freelance, paid per script: no target or score.':'No Production role set yet, so there is no score. The head sets it under Set targets.'}</div>`}
+  </div>`;
+
+  // Target
+  let target = '';
+  const tile = (l, v, d) => `<div class="kpi-card"><div class="kpi-label">${l}</div><div class="kpi-value mono">${v}</div><div class="kpi-sub">${d}</div></div>`;
+  let tiles = '';
+  if(smm && t.canSeeMoney){
+    const tg = p.target||0, pc = tg ? Math.round(100*p.collected/tg) : null, left = Math.max(0, tg-p.collected);
+    target = `<div class="panel"><div class="panel-head"><div><h3>${you?'My revenue target':'Revenue target'} · ${M}</h3><div class="sub">${p.targetSetByHand?'Set by the head':'Equal share of the department target'}${cur?' · month in progress':' · month closed'}</div></div></div><div class="panel-body">
+      <div style="display:flex;align-items:baseline;gap:8px;flex-wrap:wrap;"><b class="mono" style="font-size:26px;">${inr(p.collected)}</b><span class="subtext">collected of ${inr(tg)}</span>${pc!=null?`<span class="mono" style="margin-left:auto;font-size:22px;font-weight:800;color:${prodColor(pc)};">${pc}%</span>`:''}</div>
+      ${pc!=null?`<div style="margin-top:10px;">${prodBar(pc)}</div>`:''}
+      <div style="font-size:12.5px;margin-top:10px;background:var(--surface-sunk);border-radius:8px;padding:10px 12px;">${!tg?'No revenue target set.':left?`<b>${inr(left)}</b> short of target.${p.outstanding?` ${inr(p.outstanding)} is already due from ${you?'your':'their'} clients.`:''}`:`Target reached — <b>${inr(p.collected-tg)}</b> above it.`}</div></div></div>`;
+  }
+  if(smm) tiles = `<div class="kpi-grid">${t.canSeeMoney?tile('Collected', shortInr(p.collected), p.outstanding?shortInr(p.outstanding)+' due':'&nbsp;'):''}${tile('Clients', p.clients, p.prevClients!=null?`${p.prevClients} in ${Pm}`:'&nbsp;')}${tile('Satisfaction', p.rating==null?'—':p.rating.toFixed(1)+' ★', `${p.rated} of ${p.clients} rated`)}</div>`;
+  if(maker){
+    const tg = p.target||0, pc = tg ? Math.round(100*p.done/tg) : 0, left = Math.max(0, tg-p.done);
+    target = `<div class="panel"><div class="panel-head"><div><h3>${you?'My video target':'Video target'} · ${M}</h3><div class="sub">${p.targetSetByHand?'Set by the head':'Role default'}${cur?' · month in progress':' · month closed'}</div></div></div><div class="panel-body">
+      <div style="display:flex;align-items:baseline;gap:8px;flex-wrap:wrap;"><b class="mono" style="font-size:26px;">${p.done}</b><span class="subtext">${p.shot&&p.edited?`videos (${p.shot} shot + ${p.edited} edited)`:'videos '+(p.role==='Editor'?'edited':'shot')} of ${tg}</span><span class="mono" style="margin-left:auto;font-size:22px;font-weight:800;color:${prodColor(pc)};">${pc}%</span></div>
+      <div style="margin-top:10px;">${prodBar(pc)}</div>
+      <div style="font-size:12.5px;margin-top:10px;background:var(--surface-sunk);border-radius:8px;padding:10px 12px;">${left?`<b>${left} video${left===1?'':'s'}</b> short of target.`:`Target reached — ${p.done-tg} extra.`}${p.pending?` <b>${p.pending}</b> more waiting for approval.`:''}</div></div></div>`;
+    tiles = `<div class="kpi-grid">${p.shot&&p.edited?tile('Shot', p.shot, '&nbsp;')+tile('Edited', p.edited, '&nbsp;'):tile('Videos '+(p.role==='Editor'?'edited':'shot'), p.done, 'approved')}${tile('On time', p.onTime==null?'—':p.onTime+'%', 'of work with a due date')}${p.edited||p.reedits?tile('Re-edits', p.reedits, 'asked for this month'):''}</div>`;
+  }
+
+  // Tasks: Production cards assigned to them plus their submitted work.
+  let tasks = '';
+  if(maker || (t.tasks||[]).length || (t.work||[]).length){
+    const open = (t.tasks||[]), waiting = (t.work||[]).filter(w=>w.status==='SUBMITTED'), approved = (t.work||[]).filter(w=>w.status==='APPROVED');
+    const tabs = [['open','To do',open.length],['sub','Waiting for approval',waiting.length],['ok','Approved',approved.length]];
+    const tab = prodTab;
+    const act = c => !you ? '' : c.status==='TODO' ? `<button class="btn btn-sm ghost" onclick="prodTaskStatus('${c.id}','IN_PROGRESS')">Start</button>` : `<button class="btn btn-sm primary" onclick="prodTaskStatus('${c.id}','DONE')">${c.redo?'Resubmit':'Submit'}</button>`;
+    const st = c => c.redo ? pill('Re-edit asked','neg') : c.status==='TODO' ? pill('To do','neutral') : c.status==='REVIEW' ? pill('In review','warn') : pill('In progress','blue');
+    const workNote = w => (t.work||[]).find(x=>x.taskId===w.id && x.status==='REDO');
+    const list = tab==='open'
+      ? open.map(c=>{ const late = c.due<TODAY; const rn = workNote(c); return `<div style="display:grid;grid-template-columns:auto 1fr auto auto;gap:12px;align-items:center;padding:11px 0;border-bottom:1px solid var(--line);">
+          ${prodKindPill(c.kind)}<div><b style="display:block;font-size:13px;">${esc(c.title)}</b><span style="font-size:11.5px;color:var(--ink-faint);">${esc(c.client)} · ${esc(c.stage||'')} · due <span style="${late?'color:var(--neg);font-weight:700;':''}">${fmtDateShort(c.due)}${late?' · late':''}</span>${rn&&rn.note?` · <span style="color:var(--neg);">${esc(rn.note)}</span>`:''}${!c.kind?' · <span title="Only shoot (Production) and Edit columns count toward the video target">not counted</span>':''}</span></div>${st(c)}<span>${act(c)}</span></div>`; }).join('')
+      : (tab==='sub'?waiting:approved).map(w=>`<div style="display:grid;grid-template-columns:auto 1fr auto auto;gap:12px;align-items:center;padding:11px 0;border-bottom:1px solid var(--line);">
+          ${prodKindPill(w.kind)}<div><b style="display:block;font-size:13px;">${esc(w.title)}${w.videos>1?` ×${w.videos}`:''}</b><span style="font-size:11.5px;color:var(--ink-faint);">${esc(w.client)} · done ${fmtDateShort(w.done)}${w.added?' · added by hand':''}${w.reviewedBy&&w.status==='APPROVED'?' · approved by '+esc(w.reviewedBy):''}</span></div>
+          ${w.status==='APPROVED'?pill('Approved','pos'):pill('Waiting','warn')}<span>${you&&w.status==='SUBMITTED'&&w.added?`<button class="btn btn-sm ghost" title="Remove" onclick="prodDeleteWork('${w.id}')">Remove</button>`:''}</span></div>`).join('');
+    tasks = `<div class="panel"><div class="panel-head" style="flex-wrap:wrap;gap:10px;"><div><h3>${you?'My tasks':'Tasks'}</h3><div class="sub">Production cards assigned ${you?'to you':'to them'}. Submit when done — it counts toward the target once the client's SMM approves it.</div></div>${you&&maker?`<button class="btn btn-sm primary" onclick="prodAddWork()">+ Add work</button>`:''}</div>
+      <div style="display:flex;gap:6px;flex-wrap:wrap;padding:0 18px;">${tabs.map(([k,l,c])=>`<button class="btn btn-sm ${tab===k?'primary':'ghost'}" onclick="prodTab='${k}';render()">${l} · ${c}</button>`).join('')}</div>
+      <div class="panel-body" style="padding-top:4px;">${list || `<div class="empty">${tab==='open'?'Nothing to do — all caught up.':tab==='sub'?'Nothing waiting for approval.':'Approved work this month shows here.'}</div>`}</div></div>`;
+  }
+
+  // To do, most important first.
+  const todo = [];
+  if(smm){
+    const tg = p.target||0, left = Math.max(0, tg-p.collected), cs = t.clients||[];
+    if(t.canSeeMoney && left) todo.push(['', `Close the ${shortInr(left)} gap`, p.outstanding?`${shortInr(p.outstanding)} is already due — collect it, then pitch an upgrade to your best-rated clients.`:'Pitch an upgrade to your best-rated clients.']);
+    const unpaid = t.canSeeMoney ? cs.filter(c=>!c.collected) : []; if(unpaid.length && cur) todo.push(['', `${unpaid.length} client${unpaid.length>1?'s':''} with no payment this month`, unpaid.map(c=>c.name).join(', ')+' — check if an invoice is due.']);
+    const unr = cs.filter(c=>c.rating==null); if(unr.length) todo.push(['', `Get ${unr.length} client rating${unr.length>1?'s':''}`, `Satisfaction is 30% of the score. ${unr.map(c=>c.name).join(', ')}`]);
+    const low = cs.filter(c=>c.rating!=null && c.rating<4); if(low.length) todo.push(['amb', 'Lift low ratings', low.map(c=>`${c.name} (${c.rating}★)`).join(' · ')+' — book a review call.']);
+    if(p.prevClients!=null && (p.clients-p.prevClients)/Math.max(1,p.prevClients)*100 < (t.growth||10)) todo.push(['amb', 'Add a client', `+${t.growth||10}% clients vs ${Pm} earns full growth points.`]);
+    if((t.approvals||[]).length) todo.push(['', `Approve ${t.approvals.length} piece${t.approvals.length>1?'s':''} of work`, 'Editors and videographers are waiting — it counts toward their target.']);
+  }
+  if(maker){
+    const late = (t.tasks||[]).filter(c=>c.due<TODAY).length, left = Math.max(0, (p.target||0)-p.done), redo = (t.tasks||[]).filter(c=>c.redo).length;
+    if(redo) todo.push(['', `${redo} re-edit${redo>1?'s':''} asked`, 'Resubmit these first.']);
+    if(late) todo.push(['', `${late} task${late>1?'s':''} past due`, 'Finish or flag these — they pull down the on-time score.']);
+    if(left) todo.push(['', `${left} more video${left>1?'s':''} to hit ${p.target}`, `Videos are ${p.role==='Editor'?50:60}% of the score.`]);
+    if(p.onTime!=null && p.onTime<90) todo.push(['amb', `On time: ${p.onTime}% → aim for 90%+`, 'Flag delays to the SMM before the deadline, not after.']);
+    if(p.edited && p.reedits/p.edited>0.1) todo.push(['amb', `${p.reedits} re-edits this month`, "Check the brief and the SMM's notes before you start each edit."]);
+  }
+  if((smm||maker) && !todo.length) todo.push(['ok', 'All on track', 'Keep going.']);
+  if(!cur && (smm||maker)){ todo.length = 0; todo.push(['ok', `${monthLabel(t.month)} is closed`, `Final score ${p.score??'—'}.`]); }
+  const todoHTML = todo.length ? `<div class="panel"><div class="panel-head"><div><h3>To do</h3><div class="sub">What moves ${you?'your':'the'} score, most important first.</div></div></div>
+    <div class="panel-body" style="padding-top:4px;">${todo.map(([k,b,x],i)=>`<div style="display:flex;gap:12px;align-items:flex-start;padding:10px 0;${i<todo.length-1?'border-bottom:1px solid var(--line);':''}">
+      <div style="flex:none;width:26px;height:26px;border-radius:50%;display:grid;place-items:center;font-size:12px;font-weight:800;background:var(--${k==='ok'?'pos':k?'warn':'neg'}-soft);color:var(--${k==='ok'?'pos':k?'warn':'neg'});">${k==='ok'?'✓':i+1}</div>
+      <div><b style="display:block;font-size:13px;">${esc(b)}</b><span style="font-size:12px;color:var(--ink-soft);">${esc(x)}</span></div></div>`).join('')}</div></div>` : '';
+
+  // Clients
+  const cs = [...(t.clients||[])];
+  let clientsHTML = '';
+  if(smm){
+    cs.sort((a,b)=>(b.collected||0)-(a.collected||0));
+    clientsHTML = `<div class="panel"><div class="panel-head"><div><h3>${you?'My clients':'Clients'}</h3><div class="sub">Every client ${you?'you handle':'they handle'}, including those who haven't paid this month.</div></div></div>
+      <div class="table-wrap"><table class="data"><thead><tr><th>Client</th><th>Shared with</th><th class="num">Rating</th>${t.canSeeMoney?'<th class="num">Collected</th>':''}<th></th></tr></thead><tbody>
+      ${cs.map(c=>{ const others = (c.handlers||[]).filter(h=>h.id!==p.employeeId); return `<tr class="row-click" ${clientById(c.id)?`onclick="goToClient('${c.id}')"`:''}><td style="font-weight:700;">${esc(c.name)}</td><td style="font-size:12px;">${others.length?others.map(h=>esc(h.name)).join(', ')+' <span class="faint">(revenue split)</span>':'<span class="faint">—</span>'}</td>
+        <td class="num">${c.rating!=null?c.rating+' ★':pill('Ask for rating','warn')}</td>${t.canSeeMoney?`<td class="num">${c.collected?`<b class="mono">${inr(c.collected)}</b>`:pill('No payment this month','warn')}</td>`:''}
+        <td class="num">${c.rating==null&&cur&&you?`<button class="btn btn-sm ghost" title="Send the client a link to rate us" onclick="event.stopPropagation();openClientFeedbackLink('${c.id}')"><svg class="icon" style="width:12px;height:12px"><use href="#i-link"/></svg>Ask</button>`:''}</td></tr>`; }).join('') || `<tr><td colspan="5"><div class="empty">No clients assigned.</div></td></tr>`}</tbody></table></div></div>`;
+  } else if(maker){
+    const key = p.role==='Editor' ? 'edited' : 'shot';
+    cs.sort((a,b)=>b[key]-a[key]);
+    clientsHTML = `<div class="panel"><div class="panel-head"><div><h3>Team workload by client</h3><div class="sub">Approved videos for each client this month by the whole team. ${you?'Your':'Their'} own count is in the target above.</div></div></div>
+      <div class="table-wrap"><table class="data"><thead><tr><th>Client</th><th>SMM</th><th class="num">Edited</th><th class="num">Shot</th></tr></thead><tbody>
+      ${cs.map(c=>`<tr><td>${esc(c.name)}</td><td>${(c.handlers||[]).map(h=>esc(h.name.split(' ')[0])).join(', ')||'<span class="faint">—</span>'}</td><td class="num mono">${c.edited}</td><td class="num mono">${c.shot}</td></tr>`).join('') || `<tr><td colspan="4"><div class="empty">No approved videos yet this month.</div></td></tr>`}</tbody></table></div></div>`;
+  }
+
+  const mx = Math.max(1, ...hist.map(h=>h.score||0));
+  const history = smm||maker ? `<div class="panel"><div class="panel-head"><div><h3>${you?'My score':'Score'} over time</h3></div></div>
+    <div class="panel-body" style="display:flex;gap:16px;align-items:flex-end;height:130px;">${hist.map((h,i)=>`<div style="flex:1;max-width:90px;text-align:center;font-size:11.5px;color:var(--ink-soft);">
+      <i style="display:block;margin:0 auto 6px;width:60%;border-radius:6px 6px 0 0;height:${h.score==null?2:Math.max(4,Math.round(h.score/mx*70))}px;background:${i===hist.length-1?'var(--neg)':'var(--line)'};"></i>${monthLabel(h.month).slice(0,3)}<br><b class="mono" style="color:var(--ink);">${h.score??'—'}</b></div>`).join('')}</div></div>` : '';
+
+  return header + target + tiles + (smm ? prodApprovalsHTML(t.approvals, 'Waiting for your approval') : '') + tasks + todoHTML + clientsHTML + history;
+}
+async function prodTaskStatus(id, status){
+  try{ await apiJson(`/api/crm/tasks/${id}`, {method:'PATCH', headers:{'Content-Type':'application/json'}, body:JSON.stringify({status})}); await Promise.all([prodReload(), loadTasks().catch(()=>{})]); toast(status==='DONE'?'Submitted for approval':'Started'); if(status==='DONE') prodTab='sub'; render(); }
+  catch(err){ toast(err.message||"Couldn't update the task"); }
+}
+async function prodDeleteWork(id){
+  if(!confirm('Remove this work? It is no longer waiting for approval.')) return;
+  try{ await apiJson(`/api/departments/production/work/${id}`, {method:'DELETE'}); await prodReload(); toast('Removed'); render(); }
+  catch(err){ toast(err.message||"Couldn't remove it"); }
+}
+function prodAddWork(){
+  const t = prodMine, p = t && t.person; if(!p) return;
+  const prodClients = liveClients().filter(c=>(c.services||[]).includes(PROD_DEPT)).sort((a,b)=>a.name.localeCompare(b.name));
+  showModal(`<div class="modal-head"><h3>Add work</h3><button class="modal-close" onclick="closeModal()"><svg class="icon" style="width:14px;height:14px"><use href="#i-x"/></svg></button></div>
+    <form id="f-prod-work"><div class="modal-body">
+      <div class="subtext">For work you did that isn't on a card. It goes to the client's SMM for approval.</div>
+      <div><label class="field-label">Type</label><div style="display:flex;gap:14px;font-size:13px;"><label><input type="radio" name="kind" value="SHOOT" ${p.role==='Videographer'?'checked':''}> Shoot</label><label><input type="radio" name="kind" value="EDIT" ${p.role!=='Videographer'?'checked':''}> Edit</label></div></div>
+      <div><label class="field-label" for="pw-client">Client</label><select class="field-input" id="pw-client" name="client" required><option value="">Choose client…</option>${prodClients.map(c=>`<option value="${c.id}">${esc(c.name)}</option>`).join('')}</select></div>
+      <div><label class="field-label" for="pw-title">What was it?</label><input class="field-input" id="pw-title" name="title" maxlength="200" required placeholder="e.g. R14 – Founder story reel"></div>
+      <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;"><div><label class="field-label" for="pw-date">Date done</label><input class="field-input" id="pw-date" name="date" type="date" max="${TODAY}" value="${TODAY}" required></div>
+        <div><label class="field-label" for="pw-n">Videos</label><input class="field-input" id="pw-n" name="videos" type="number" min="1" max="20" value="1"></div></div>
+      <div><label class="field-label" for="pw-link">Drive link (optional)</label><input class="field-input" id="pw-link" name="link" placeholder="https://"></div>
+    </div>
+    <div class="modal-foot"><div></div><div style="display:flex;gap:8px;"><button type="button" class="btn ghost" onclick="closeModal()">Cancel</button><button type="submit" class="btn primary">Submit for approval</button></div></div></form>`);
+  document.getElementById('f-prod-work').addEventListener('submit', async e=>{
+    e.preventDefault();
+    const f = new FormData(e.target);
+    try{
+      await apiJson('/api/departments/production/work', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({clientId:f.get('client'), kind:f.get('kind'), title:String(f.get('title')||'').trim(), date:f.get('date'), videos:Math.max(1, Math.min(20, Number(f.get('videos'))||1)), link:String(f.get('link')||'').trim()||null})});
+      await prodReload(); closeModal(); prodTab='sub'; toast('Submitted for approval'); render();
+    }catch(err){ toast(err.message||"Couldn't add it"); }
+  });
+}
+function prodPersonPageHTML(){
+  const t = prodPerson, people = prodData ? prodData.people.filter(p=>p.role!=='Other') : [];
+  const picker = `<button class="btn btn-sm ghost" onclick="prodClosePerson()">← Department</button>${people.length?`<select class="field-input" style="width:auto;padding:5px 8px;font-size:12px;" aria-label="Person" onchange="prodOpenPerson(this.value)">${people.map(p=>`<option value="${p.employeeId}" ${p.employeeId===prodViewId?'selected':''}>${esc(p.name)}</option>`).join('')}</select>`:''}`;
+  if(!t) return `<div class="panel" style="padding:14px 18px;display:flex;gap:8px;">${picker}</div><div class="empty">Loading…</div>`;
+  return `<div class="banner" style="align-items:center;background:var(--surface-sunk);color:var(--ink);"><div style="flex:1;font-size:12.5px;">You're seeing what <b>${esc(t.person?t.person.name:'')}</b> sees under My Workspace → My Score.</div></div>` + prodPersonViewHTML(t, picker);
+}
+function workspaceMyProduction(){
+  if(!prodMine) return `<div class="empty">Loading your score…</div>`;
+  return prodPersonViewHTML(prodMine);
+}
+
+// Set targets (the head or leadership): revenue, growth, videos per role, and per-person targets and roles.
+function prodOpenTargets(){
+  const t = prodData; if(!t || !t.canManage) return;
+  const T = t.targets, people = t.people;
+  const roleOpts = p => `<select class="field-input" data-role="${p.employeeId}" style="padding:6px 8px;font-size:12.5px;"><option value="">From title (${esc(p.title)})</option>${t.roles.map(r=>`<option ${T.role[p.employeeId]===r?'selected':''}>${r}</option>`).join('')}</select>`;
+  showModal(`<div class="modal-head"><h3>Production targets</h3><button class="modal-close" onclick="closeModal()"><svg class="icon" style="width:14px;height:14px"><use href="#i-x"/></svg></button></div>
+    <form id="f-prod-t"><div class="modal-body">
+      <div class="subtext">Role defaults apply to everyone in that role unless you set a personal target below.</div>
+      <div><label class="field-label" for="pt-rev">Department revenue target (₹ / month)</label><input class="field-input mono" id="pt-rev" name="revenue" type="number" min="0" step="1000" value="${T.revenue}"><div class="subtext">Split equally between SMMs. Set some SMMs by hand and the rest share what's left.</div></div>
+      <div><label class="field-label" for="pt-grow">Client growth target (% vs last month)</label><input class="field-input mono" id="pt-grow" name="growth" type="number" min="1" step="1" value="${T.growthShared?'':T.growth}" placeholder="Shared target: ${T.growth}%"></div>
+      <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;"><div><label class="field-label" for="pt-ed">Videos per editor</label><input class="field-input mono" id="pt-ed" name="editor" type="number" min="1" value="${T.editor}"></div><div><label class="field-label" for="pt-vg">Videos per videographer</label><input class="field-input mono" id="pt-vg" name="videographer" type="number" min="1" value="${T.videographer}"></div></div>
+      <div><label class="field-label">People — role and personal target (optional)</label><div class="subtext">SMMs in ₹, editors and videographers in videos. Leave blank for the default.</div>
+        ${people.map(p=>`<div style="display:grid;grid-template-columns:1fr 150px 130px;gap:8px;align-items:center;margin-top:6px;font-size:13px;"><span>${esc(p.name)}</span>${roleOpts(p)}<input class="field-input mono" data-person="${p.employeeId}" type="number" min="0" value="${T.person[p.employeeId]??''}" placeholder="Default" style="padding:6px 8px;"></div>`).join('')}
+      </div>
+    </div>
+    <div class="modal-foot"><div></div><div style="display:flex;gap:8px;"><button type="button" class="btn ghost" onclick="closeModal()">Cancel</button><button type="submit" class="btn primary">Save targets</button></div></div></form>`, true);
+  document.getElementById('f-prod-t').addEventListener('submit', async e=>{
+    e.preventDefault();
+    const f = e.target, person = {}, role = {};
+    f.querySelectorAll('[data-person]').forEach(i=>{ if(i.value!=='') person[i.dataset.person] = Math.max(0, Number(i.value)||0); });
+    f.querySelectorAll('[data-role]').forEach(i=>{ if(i.value) role[i.dataset.role] = i.value; });
+    const body = {revenue:Math.max(0, Number(f.revenue.value)||0), growth:f.growth.value===''?null:Math.max(1, Number(f.growth.value)||1), editor:Math.max(1, Math.round(Number(f.editor.value)||75)), videographer:Math.max(1, Math.round(Number(f.videographer.value)||75)), person, role};
+    try{ await apiJson('/api/departments/production/targets', {method:'PUT', headers:{'Content-Type':'application/json'}, body:JSON.stringify(body)}); await Promise.all([loadProdOverview(), loadDeptScores().catch(()=>{})]); closeModal(); toast('Targets saved'); render(); }
+    catch(err){ toast(err.message||"Couldn't save the targets"); }
+  });
 }
 
 function workspaceMyScore(){
@@ -4108,6 +4392,7 @@ const MODULES = [
     {id:"plan", label:"My Action Plan", icon:"i-target", when:()=>isDeptHead(currentUser), count:()=>myPlanPending()},
     {id:"plans", label:"Dept Action Plans", icon:"i-target", when:()=>canSeePlans(currentUser), count:()=>openNeedsInput().length},
     {id:"score", label:"My Score", icon:"i-trend", when:()=>isPmMember(currentUser)},
+    {id:"production", label:"My Score", icon:"i-trend", when:()=>isProdMember(currentUser) && !isPmMember(currentUser)},
     {id:"sales", label:"My Sales", icon:"i-trend", when:()=>isSalesRole(currentUser) && !isLeadershipRole(currentUser)},
     {id:"tasks", label:"My Tasks", icon:"i-board", count:()=>currentUser?clientTasks.filter(t=>isMyTask(t) && t.status!=="Done").length+myContentItems.filter(i=>i.stage!=="Published").length:0},
     {id:"attendance", label:"My Attendance", icon:"i-attendance", count:()=>currentUser?leaveRequests.filter(l=>l.empId===currentUser.id && l.status==="Pending").length:0},
@@ -4303,7 +4588,7 @@ const TAB_REFRESH = {
   "hr/programs":[loadHrPrograms], "hr/overview":[loadHrPrograms],
   "marketing/performance":[()=>loadMetaScore().catch(()=>{}), ()=>loadOwnAdMetrics().catch(()=>{})], "marketing/overview":[()=>loadMktTargets().catch(()=>{}), ()=>loadMetaScore(mktMonthNow()).catch(()=>{}), ()=>loadOwnAdMetrics().catch(()=>{}), ()=>loadSocial().catch(()=>{})], "workspace/overview":[()=>loadSocialStatus().catch(()=>{})],
   "sales/overview":[()=>loadSalesOverview().catch(()=>{}), ()=>loadLeads().catch(()=>{})],
-  "workspace/plan":[loadDeptHeads, loadActionPlans], "workspace/score":[loadDeptHeads, loadPmMine], "workspace/sales":[()=>loadSalesOverview().catch(()=>{})], "workspace/plans":[loadDeptHeads, loadActionPlans],
+  "workspace/plan":[loadDeptHeads, loadActionPlans], "workspace/score":[loadDeptHeads, loadPmMine], "workspace/production":[loadDeptHeads, ()=>loadProdMine().catch(()=>{ prodMine = null; }), ()=>loadClients().catch(()=>{})], "workspace/sales":[()=>loadSalesOverview().catch(()=>{})], "workspace/plans":[loadDeptHeads, loadActionPlans],
   "calendar/main":[()=>loadCalendarDept().catch(()=>{}), ()=>loadCalendarPrograms().catch(()=>{}), ()=>loadCompanyEvents().catch(()=>{}), ()=>loadCalendarClientMeetings(), ()=>loadServiceBoards().catch(()=>{}), ()=>loadTasks().catch(()=>{}), ()=>loadPolicy().catch(()=>{})],
   "workspace/payments":[loadPaymentRequests], "hr/payments":[loadPaymentRequests], "accounts/requests":[loadPaymentRequests, loadPendingAdvanceDisbursements],
   "workspace/tasks":[loadTasks, loadMyContentItems], "marketing/content":[loadContentItems, ()=>loadMktTargets().catch(()=>{}), ()=>loadSocial().catch(()=>{}), ()=>loadOwnAdMetrics().catch(()=>{})],
@@ -4317,7 +4602,7 @@ const TAB_REFRESH = {
 function canLoadQuotes(){ return !!(currentUser && (currentUser.isAdmin || (currentUser.roles||[]).some(r=>r==='SALES'||r==='SALES_HEAD'))); }
 function refreshTab(mid, sid){
   let jobs = TAB_REFRESH[mid+"/"+sid];
-  if(!jobs && mid==="departments") jobs = sid==="overview" ? [loadDeptHeads, loadDeptOverview, ()=>loadDeptScores().catch(()=>{})] : (deptFromSlug(sid) ? [loadDeptHeads, ()=>loadActionPlans().catch(()=>{}), ()=>loadDeptScores().catch(()=>{}), ()=>loadDeptSummary(deptFromSlug(sid)), ...(deptFromSlug(sid)==="Sales"?[()=>loadSalesOverview().catch(()=>{ salesOverviewData = null; }), ()=>loadLeads().catch(()=>{})]:[]), ...(deptFromSlug(sid)===PM_DEPT?[()=>loadPmTracking().catch(()=>{}), ()=>loadPmOverview().catch(()=>{ pmOverview = null; }), ()=>loadPmPerson().catch(()=>{ pmViewId = null; pmPerson = null; })]:[])] : null);
+  if(!jobs && mid==="departments") jobs = sid==="overview" ? [loadDeptHeads, loadDeptOverview, ()=>loadDeptScores().catch(()=>{})] : (deptFromSlug(sid) ? [loadDeptHeads, ()=>loadActionPlans().catch(()=>{}), ()=>loadDeptScores().catch(()=>{}), ()=>loadDeptSummary(deptFromSlug(sid)), ...(deptFromSlug(sid)==="Sales"?[()=>loadSalesOverview().catch(()=>{ salesOverviewData = null; }), ()=>loadLeads().catch(()=>{})]:[]), ...(deptFromSlug(sid)===PROD_DEPT?[()=>loadProdOverview().catch(()=>{ prodData = null; }), ()=>loadProdPerson().catch(()=>{ prodViewId = null; prodPerson = null; })]:[]), ...(deptFromSlug(sid)===PM_DEPT?[()=>loadPmTracking().catch(()=>{}), ()=>loadPmOverview().catch(()=>{ pmOverview = null; }), ()=>loadPmPerson().catch(()=>{ pmViewId = null; pmPerson = null; })]:[])] : null);
   if(!jobs) return;
   Promise.all(jobs.map(j=>j())).then(()=>{ if(nav.module===mid && nav.sub[mid]===sid && !nav.detail) render(); }).catch(err=>console.error("Couldn't refresh "+mid+"/"+sid, err));
 }
@@ -4361,6 +4646,7 @@ const TOPBAR_TITLES = {
   workspace: {
     overview:["My Workspace", ()=>currentUser?currentUser.role+" · "+currentUser.name:"Your personal snapshot"],
     plan:["My Action Plan", ()=>{ const d = currentUser?headDeptOf(currentUser.name):null; return d ? d+" · file today's plan" : ""; }],
+    production:["My Score", ()=>prodMine&&prodMine.person&&prodMine.person.score!=null ? prodMine.person.score+" / 100 · "+monthLabel(prodMine.month) : "Production · "+monthLabel(prodMonth)],
     score:["My Score", ()=>pmMine&&pmMine.scorecard[0]&&pmMine.scorecard[0].score!=null ? pmMine.scorecard[0].score+" / 100 · "+monthLabel(pmMine.month) : "Performance Marketing · "+monthLabel(pmMonth)],
     sales:["My Sales", ()=>{ const d = salesOverviewData, p = d && currentUser && d.people.find(x=>x.employeeId===currentUser._dbId); return p && p.score.score!=null ? p.score.score+" / 100 · "+monthLabel(d.month) : "Sales · "+monthLabel(salesMonth); }],
     plans:["Dept Action Plans", ()=>{ const h = DEPARTMENTS.filter(d=>deptHeads[d]); return h.filter(d=>planFor(d,TODAY)).length+" of "+h.length+" heads filed today"; }],
@@ -4520,7 +4806,7 @@ function render(){
   if(nav.module==="dashboard") root.innerHTML = viewDashboard();
   else if(nav.module==="calendar") root.innerHTML = calendarView();
   else if(nav.module==="departments") root.innerHTML = nav.sub.departments==="overview" ? deptsOverview() : deptPage(deptFromSlug(nav.sub.departments));
-  else if(nav.module==="workspace") root.innerHTML = ({overview:workspaceOverview,plan:workspacePlan,plans:workspacePlansTeam,score:workspaceMyScore,sales:workspaceMySales,tasks:workspaceTasks,attendance:workspaceAttendance,payroll:workspacePayroll,advance:workspaceAdvance,payments:workspacePaymentRequests,commission:workspaceCommission,leaderboard:workspaceLeaderboard,complaints:workspaceComplaints})[nav.sub.workspace]();
+  else if(nav.module==="workspace") root.innerHTML = ({overview:workspaceOverview,plan:workspacePlan,plans:workspacePlansTeam,score:workspaceMyScore,production:workspaceMyProduction,sales:workspaceMySales,tasks:workspaceTasks,attendance:workspaceAttendance,payroll:workspacePayroll,advance:workspaceAdvance,payments:workspacePaymentRequests,commission:workspaceCommission,leaderboard:workspaceLeaderboard,complaints:workspaceComplaints})[nav.sub.workspace]();
   else if(nav.module==="hr") root.innerHTML = ({overview:hrOverview,directory:hrDirectory,attendance:hrAttendance,hiring:hrHiring,programs:hrProgramsView,payroll:hrPayroll,advances:hrAdvances,payments:workspacePaymentRequests,complaints:hrComplaints,notices:hrNotices,policies:hrPolicies})[nav.sub.hr]();
   else if(nav.module==="marketing") root.innerHTML = ({overview:mktOverview,content:mktContent,performance:mktPerformance})[nav.sub.marketing]();
   else if(nav.module==="sales") root.innerHTML = ({overview:salesOverview,leads:mktLeads,quotes:mktQuotes,invoices:mktInvoices})[nav.sub.sales]();
