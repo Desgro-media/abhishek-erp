@@ -4433,7 +4433,6 @@ const MODULES = [
     ...DEPARTMENTS.map(d=>({id:deptSlug(d), label:d, icon:"i-users", when:()=>canSeeDeptPage(d)})),
   ]},
   {id:"accounts", label:"Accounts", icon:"i-wallet", sub:[
-    {id:"overview", label:"Overview", icon:"i-trend"},
     {id:"quotes", label:"Quotes", icon:"i-handshake", count:()=>quotes.filter(q=>q.status==="Submitted to Finance").length},
     {id:"invoices", label:"Invoices", icon:"i-receipt", count:()=>invoices.filter(i=>invoiceStatus(i)==="Overdue").length},
     {id:"receipts", label:"Payment Receipts", icon:"i-receipt", count:()=>pendingSalesPayments().length},
@@ -4448,7 +4447,7 @@ const MODULES = [
     {id:"reports", label:"Reports", icon:"i-file"},
   ]},
 ];
-let nav = {module:"dashboard", sub:{workspace:"overview", calendar:"main", departments:"overview", hr:"overview", marketing:"overview", sales:"overview", clients:"overview", accounts:"overview"}, detail:null};
+let nav = {module:"dashboard", sub:{workspace:"overview", calendar:"main", departments:"overview", hr:"overview", marketing:"overview", sales:"overview", clients:"overview", accounts:"quotes"}, detail:null};
 
 // An "HR Executive" (role containing "HR") only manages HR — hiring, attendance, leave, payroll,
 // advances, complaints, policies — so their sidebar shows nothing else. Their payroll work already
@@ -4596,7 +4595,7 @@ const TAB_REFRESH = {
   // Finance sees what Sales just pushed without a reload; Overview always reflects the latest approvals.
   // Quotes live behind CRM access, so a Finance-only sign-in (no CRM role) skips that fetch.
   "accounts/receipts":[loadInvoices, ()=>canLoadQuotes()?loadQuotes():null, ()=>isFinanceAdminUser(currentUser)?loadApprovedReceipts():loadReceiptsSummary(), ()=>isFinanceAdminUser(currentUser)?loadLeadAdvances().catch(()=>{}):null],
-  "accounts/overview":[()=>isFinanceAdminUser(currentUser)?refreshFinanceReports():null],
+  "accounts/reports":[()=>isFinanceAdminUser(currentUser)?refreshFinanceReports():null],
   "accounts/commissions":[()=>isFinanceAdminUser(currentUser)?loadCommissionSummary():null],
 };
 function canLoadQuotes(){ return !!(currentUser && (currentUser.isAdmin || (currentUser.roles||[]).some(r=>r==='SALES'||r==='SALES_HEAD'))); }
@@ -4690,7 +4689,6 @@ const TOPBAR_TITLES = {
     all:["All Clients", ()=>liveClients().length+" on record"],
   },
   accounts: {
-    overview:["Accounts Overview","Revenue, receivables and payables"],
     invoices:["Invoices", ()=>invoices.filter(i=>invoiceStatus(i)!=="Paid").length+" awaiting payment"],
     receipts:["Payment Receipts", ()=>pendingSalesPayments().length+" pushed by Sales, awaiting confirmation"],
     requests:["Payment Requests", ()=>(pendingAdvanceDisbursements.length+pendingPaymentRequests().length)+" awaiting Finance"],
@@ -4702,7 +4700,7 @@ const TOPBAR_TITLES = {
     commissions:["Sales Commissions", ()=>inr(payables.filter(p=>p.category==="Commission").reduce((s,p)=>s+payableBalance(p),0))+" outstanding"],
     coa:["Chart of Accounts","Main accounts and sub-accounts, classified as Asset, Liability, Income or Expense"],
     journal:["Journal", ()=>journalEntries.length+" manual entries"],
-    reports:["Reports", ()=>"P&L and Balance Sheet · "+MONTH_LABEL[payroll.selectedMonth]],
+    reports:["Reports", ()=>"P&L, Balance Sheet and department profitability · "+MONTH_LABEL[payroll.selectedMonth]],
   },
 };
 function renderTopbar(){
@@ -4811,12 +4809,156 @@ function render(){
   else if(nav.module==="marketing") root.innerHTML = ({overview:mktOverview,content:mktContent,performance:mktPerformance})[nav.sub.marketing]();
   else if(nav.module==="sales") root.innerHTML = ({overview:salesOverview,leads:mktLeads,quotes:mktQuotes,invoices:mktInvoices})[nav.sub.sales]();
   else if(nav.module==="clients") root.innerHTML = ({overview:clientsOverview,all:clientsAll})[nav.sub.clients]();
-  else if(nav.module==="accounts") root.innerHTML = ({overview:acctOverview,invoices:acctInvoices,receipts:acctPaymentReceipts,requests:acctPaymentRequests,payroll:acctPayroll,payables:acctPayables,expenses:acctExpenses,banks:acctBanks,quotes:acctQuotes,commissions:acctCommissions,coa:acctChartOfAccounts,journal:acctJournal,reports:acctReports})[nav.sub.accounts]();
+  else if(nav.module==="accounts") root.innerHTML = ({invoices:acctInvoices,receipts:acctPaymentReceipts,requests:acctPaymentRequests,payroll:acctPayroll,payables:acctPayables,expenses:acctExpenses,banks:acctBanks,quotes:acctQuotes,commissions:acctCommissions,coa:acctChartOfAccounts,journal:acctJournal,reports:acctReports})[nav.sub.accounts]();
   if(nav.module==="marketing" && nav.sub.marketing==="content") initContentBoard();
   if(nav.module==="workspace" && nav.sub.workspace==="tasks") renderMyTaskBoard();
 }
 
 /* ===================== DASHBOARD ===================== */
+/* ===================== FINANCE DASHBOARD =====================
+   The Dashboard for Finance / Admin sign-ins (it replaced Accounts → Overview). Every figure comes from the same reports as
+   Accounts → Reports (P&L, Balance Sheet, Department profitability), so the two can't disagree. Department targets are the
+   department revenue targets that also drive the department scores (leadership sets them here or under Score targets). */
+let finDashMonth = prevMonth(TODAY.slice(0,7)), finTargets = null, finLoading = false;
+const finMonths = () => { const m0 = TODAY.slice(0,7); return [prevMonth(prevMonth(m0)), prevMonth(m0), m0]; };
+function ensureFinanceDash(){
+  if(finLoading) return;
+  const need = [...new Set(finMonths().concat(finDashMonth))].filter(m=>!financeReportsCache.pl[m] || !financeReportsCache.bs[m] || !financeReportsCache.deptProfit[m]);
+  if(!need.length && finTargets) return;
+  finLoading = true;
+  Promise.all([...need.map(m=>loadFinanceReports(m)), finTargets ? null : apiJson('/api/scores/targets').then(r=>{ finTargets = r.targets; })])
+    .catch(err=>console.error("Couldn't load the finance dashboard", err))
+    .finally(()=>{ finLoading = false; if(nav.module==='dashboard') render(); });
+}
+function finSetMonth(m){ finDashMonth = m; ensureFinanceDash(); render(); }
+const finShortMonth = m => monthLabel(m).slice(0,3);
+const FIN_COLORS = ['var(--ink)', 'var(--neg)', 'var(--warn)', '#3d5bd9', 'var(--pos)', 'var(--ink-faint)'];
+
+function financeDashboardHTML(){
+  ensureFinanceDash();
+  const months = finMonths(), cur = months[2], last = months[1];
+  const ready = months.concat(finDashMonth).every(m=>financeReportsCache.pl[m] && financeReportsCache.bs[m] && financeReportsCache.deptProfit[m]);
+  if(!ready) return `<div class="empty">Loading the finance dashboard…</div>`;
+  const bs = financeReportsCache.bs[cur], PL = m => financeReportsCache.pl[m], DP = m => financeReportsCache.deptProfit[m];
+  const overdue = invoices.filter(i=>invoiceStatus(i)==="Overdue").reduce((s,i)=>s+invoiceBalance(i),0);
+  const assets = bs.totalAssets, owed = bs.totalLiabilities, cash = bs.cashAndBankTotal, recv = bs.receivable;
+  const lp = PL(last), lpPct = lp.income ? Math.round(100*lp.netProfit/lp.income) : null;
+
+  // 1. Net worth + headline numbers
+  const kp = (l, v, d) => `<div style="padding:18px;border-left:1px solid var(--line);"><div class="kpi-label">${l}</div><div class="mono" style="font-size:22px;font-weight:800;margin:4px 0 2px;">${v}</div><div style="font-size:12px;color:var(--ink-soft);">${d}</div></div>`;
+  const hero = `<div class="panel fin-hero">
+    <div style="background:#111;color:#fff;padding:22px;">
+      <div style="font-size:11px;letter-spacing:.6px;text-transform:uppercase;color:#aaa;font-weight:700;">Net worth</div>
+      <div class="mono" style="font-size:34px;font-weight:800;line-height:1.1;margin:6px 0;">${inr(bs.equity)}</div>
+      <div style="font-size:12.5px;color:#ccc;">What we have minus what we owe · as of ${fmtDateShort(TODAY)}</div>
+      <div style="display:flex;height:12px;border-radius:6px;overflow:hidden;margin:16px 0 8px;background:#333;">${assets>0?`<i title="Cash & bank ${inr(cash)}" style="display:block;width:${Math.max(0,cash)/assets*100}%;background:#7fd6a2;"></i><i title="Receivables ${inr(recv)}" style="display:block;width:${Math.max(0,recv)/assets*100}%;background:#3e8f63;"></i>`:''}</div>
+      <div style="display:flex;justify-content:space-between;font-size:12px;color:#ccc;"><span>Assets <b style="color:#fff;">${shortInr(assets)}</b></span><span>Owed <b style="color:#fff;">${shortInr(owed)}</b></span></div>
+    </div>
+    <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));">
+      ${kp('Cash &amp; bank', shortInr(cash), `${bs.cashAndBank.length} account${bs.cashAndBank.length===1?'':'s'}`)}
+      ${kp('Receivables', shortInr(recv), overdue?`<span style="color:var(--neg);">${shortInr(overdue)} overdue</span>`:'nothing overdue')}
+      ${kp('Owed', shortInr(owed), bs.payrollPayable?`${shortInr(bs.payrollPayable)} of it salaries`:'no unpaid salaries')}
+      ${kp(`Profit · ${finShortMonth(last)}`, shortInr(lp.netProfit), lpPct==null?'no income':`<span style="color:var(--${lp.netProfit<0?'neg':'pos'});">${lpPct}% of income</span>`)}
+    </div>
+  </div>`;
+
+  // 2. Income vs expenses, last three months
+  const data = months.map(m=>({m, i:PL(m).income, e:PL(m).totalExpense}));
+  const W=700, H=280, x0=64, y0=20, ch=200, mx=Math.max(1, ...data.flatMap(d=>[d.i,d.e]))*1.15, y=v=>y0+ch-v/mx*ch, bw=56, gw=(W-x0-20)/data.length;
+  let svg = `<svg viewBox="0 0 ${W} ${H}" width="100%" role="img" aria-label="Income vs expenses by month">`;
+  for(let k=0;k<=4;k++){ const v = mx/4*k; svg += `<line x1="${x0}" x2="${W-10}" y1="${y(v)}" y2="${y(v)}" stroke="var(--line)"/><text x="${x0-8}" y="${y(v)+4}" text-anchor="end" font-size="11" fill="var(--ink-faint)">${shortInr(v)}</text>`; }
+  data.forEach((d,i)=>{ const cx = x0+gw*i+gw/2, p = d.i-d.e;
+    svg += `<rect x="${cx-bw-4}" y="${y(d.i)}" width="${bw}" height="${y0+ch-y(d.i)}" rx="4" fill="var(--pos)"><title>${monthLabel(d.m)} income ${inr(d.i)}</title></rect>`;
+    svg += `<rect x="${cx+4}" y="${y(d.e)}" width="${bw}" height="${y0+ch-y(d.e)}" rx="4" fill="var(--ink-faint)" fill-opacity=".55"><title>${monthLabel(d.m)} expenses ${inr(d.e)}</title></rect>`;
+    svg += `<text x="${cx-bw/2-4}" y="${y(d.i)-6}" text-anchor="middle" font-size="11.5" font-weight="700" fill="var(--pos)">${shortInr(d.i)}</text>`;
+    svg += `<text x="${cx+bw/2+4}" y="${y(d.e)-6}" text-anchor="middle" font-size="11.5" fill="var(--ink-soft)">${shortInr(d.e)}</text>`;
+    svg += `<text x="${cx}" y="${y0+ch+20}" text-anchor="middle" font-size="12.5" font-weight="700" fill="var(--ink)">${finShortMonth(d.m)}${d.m===cur?' (to date)':''}</text>`;
+    svg += `<text x="${cx}" y="${y0+ch+40}" text-anchor="middle" font-size="12" font-weight="800" fill="${p<0?'var(--neg)':'var(--ink)'}">${p<0?'Loss ':'Profit '}${shortInr(Math.abs(p))}</text>`; });
+  svg += '</svg>';
+  const pp = PL(months[0]);
+  const ieSub = `${finShortMonth(last)} ${lp.netProfit<0?'loss':'profit'} ${shortInr(Math.abs(lp.netProfit))}, ${lp.netProfit>=pp.netProfit?'up':'down'} from ${shortInr(pp.netProfit)} in ${finShortMonth(months[0])}. ${finShortMonth(cur)} is the month so far.`;
+  const lg = (c, t) => `<span style="display:inline-flex;align-items:center;gap:6px;"><i style="width:10px;height:10px;border-radius:3px;background:${c};display:inline-block;"></i>${t}</span>`;
+  const ie = `<div class="panel"><div class="panel-head"><div><h3>Income vs expenses</h3><div class="sub">${esc(ieSub)}</div></div></div><div class="panel-body">${svg}
+    <div style="display:flex;gap:14px;flex-wrap:wrap;font-size:12px;color:var(--ink-soft);margin-top:6px;">${lg('var(--pos)','Income (collected)')}${lg('var(--ink-faint)','Expenses')}</div></div></div>`;
+
+  // 3. Where the money goes (selected month)
+  const monthOpts = (() => { const out = []; let m = cur; for(let i=0;i<12;i++){ out.push(m); m = prevMonth(m); } return out; })();
+  const mSel = `<select class="select-sm" aria-label="Month" onchange="finSetMonth(this.value)">${monthOpts.map(m=>`<option value="${m}" ${m===finDashMonth?'selected':''}>${monthLabel(m)}${m===cur?' (to date)':''}</option>`).join('')}</select>`;
+  const lines = PL(finDashMonth).lines.filter(l=>l.amount>0).sort((a,b)=>b.amount-a.amount);
+  const parts = lines.length>6 ? lines.slice(0,5).concat([{name:'Everything else', amount:lines.slice(5).reduce((s,l)=>s+l.amount,0)}]) : lines;
+  const tot = parts.reduce((s,p)=>s+p.amount,0);
+  let donut = `<svg viewBox="0 0 480 ${Math.max(180, 28+parts.length*28)}" width="100%" role="img" aria-label="Expense split">`;
+  if(tot>0){ const R=70, r=44, cx=90, cy=90; let a0 = -Math.PI/2;
+    parts.forEach((p,i)=>{ const a1 = a0+p.amount/tot*2*Math.PI - (parts.length===1?1e-4:0), lgA = a1-a0>Math.PI?1:0, P2=(rad,a)=>[cx+rad*Math.cos(a), cy+rad*Math.sin(a)];
+      const [x1,y1]=P2(R,a0),[x2,y2]=P2(R,a1),[x3,y3]=P2(r,a1),[x4,y4]=P2(r,a0);
+      donut += `<path d="M${x1},${y1} A${R},${R} 0 ${lgA} 1 ${x2},${y2} L${x3},${y3} A${r},${r} 0 ${lgA} 0 ${x4},${y4} Z" fill="${FIN_COLORS[i%FIN_COLORS.length]}"><title>${esc(p.name)}: ${inr(p.amount)}</title></path>`; a0 = a1; });
+    donut += `<text x="${cx}" y="${cy-2}" text-anchor="middle" font-size="15" font-weight="800" fill="var(--ink)">${shortInr(tot)}</text><text x="${cx}" y="${cy+15}" text-anchor="middle" font-size="10.5" fill="var(--ink-faint)">total</text>`;
+    parts.forEach((p,i)=>{ const yy = 28+i*28; donut += `<rect x="196" y="${yy-9}" width="10" height="10" rx="2" fill="${FIN_COLORS[i%FIN_COLORS.length]}"/><text x="212" y="${yy}" font-size="11.5" fill="var(--ink)">${esc(p.name.length>26?p.name.slice(0,25)+'…':p.name)}</text><text x="476" y="${yy}" text-anchor="end" font-size="12" font-weight="700" fill="var(--ink)">${shortInr(p.amount)} · ${Math.round(p.amount/tot*100)}%</text>`; });
+  }
+  donut += '</svg>';
+  const ex = `<div class="panel"><div class="panel-head" style="flex-wrap:wrap;gap:8px;"><div><h3>Where the money goes</h3><div class="sub">Expenses · ${monthLabel(finDashMonth)}</div></div>${mSel}</div><div class="panel-body">${tot>0?donut:'<div class="empty">No expenses recorded for this month.</div>'}
+    <div class="subtext" style="margin-top:6px;">Same lines as the P&amp;L in Accounts → Reports. Anything not recorded in Accounts (rent, bills) isn't here, so profit looks higher than it is.</div></div></div>`;
+
+  // 4. Departments: revenue vs target (selected month)
+  const dp = DP(finDashMonth), TG = (finTargets && finTargets.deptRevenue) || {};
+  const rows = dp.rows.map(r=>({d:r.dept, v:r.grossRevenue, t:TG[r.dept]||null})).sort((a,b)=>(b.t?b.v/b.t:-1)-(a.t?a.v/a.t:-1) || b.v-a.v);
+  const dmx = Math.max(1, ...rows.map(x=>Math.max(x.v, x.t||0)))*1.05;
+  const canSet = isLeadershipRole(currentUser);
+  const tv = rows.reduce((a,x)=>a+x.v,0), tt = rows.reduce((a,x)=>a+(x.t||0),0);
+  const deptRow = x => { const p = x.t ? Math.round(x.v/x.t*100) : null, c = p==null ? 'var(--ink-faint)' : p>=100 ? 'var(--pos)' : p>=60 ? 'var(--ink)' : 'var(--neg)';
+    return `<div style="display:grid;grid-template-columns:minmax(150px,190px) 1fr 100px;gap:14px;align-items:center;padding:12px 0;border-bottom:1px solid var(--line);">
+      <div><b style="display:block;font-size:13.5px;">${esc(x.d)}</b><span style="font-size:11.5px;color:var(--ink-faint);">${x.t?'Target '+shortInr(x.t):(canSet?'<a href="#" style="color:var(--neg);font-weight:700;" onclick="event.preventDefault();finOpenTargets()">Set a target</a>':'No target')}</span></div>
+      <div><div style="position:relative;height:18px;background:var(--surface-sunk);border-radius:5px;"><i style="position:absolute;left:0;top:0;bottom:0;border-radius:5px;width:${x.v/dmx*100}%;background:${c};"></i>${x.t?`<em title="Target ${inr(x.t)}" style="position:absolute;top:-4px;bottom:-4px;width:2px;background:var(--ink);left:${x.t/dmx*100}%;"></em>`:''}</div>
+        <div style="display:flex;justify-content:space-between;font-size:11.5px;color:var(--ink-soft);margin-top:5px;"><span><b>${shortInr(x.v)}</b> collected</span><span>${x.t?(x.v>=x.t?`${shortInr(x.v-x.t)} above target`:`${shortInr(x.t-x.v)} to go`):''}</span></div></div>
+      <div style="text-align:right;"><b class="mono" style="display:block;font-size:20px;color:${c};">${p==null?'—':p+'%'}</b><span style="font-size:11px;color:var(--ink-faint);">${p==null?'no target':'of target'}</span></div></div>`; };
+  const depts = `<div class="panel"><div class="panel-head" style="flex-wrap:wrap;gap:8px;"><div><h3>Departments · revenue vs target</h3><div class="sub">${monthLabel(finDashMonth)} · gross revenue collected. Bar = revenue, line = target.</div></div><div style="display:flex;gap:8px;align-items:center;">${mSel}${canSet?`<button class="btn btn-sm primary" onclick="finOpenTargets()">Set targets</button>`:''}</div></div>
+    <div class="panel-body" style="padding-top:0;">${rows.map(deptRow).join('')}
+      <div style="display:grid;grid-template-columns:minmax(150px,190px) 1fr 100px;gap:14px;align-items:center;padding:12px 0;"><div><b>All departments</b><span style="display:block;font-size:11.5px;color:var(--ink-faint);">${tt?'Targets add up to '+shortInr(tt):''}</span></div>
+        <div style="display:flex;justify-content:space-between;font-size:11.5px;color:var(--ink-soft);"><span><b>${shortInr(tv)}</b> collected</span><span>${tt?shortInr(Math.max(0,tt-tv))+' to go':''}</span></div>
+        <div style="text-align:right;"><b class="mono" style="font-size:20px;">${tt?Math.round(tv/tt*100)+'%':'—'}</b></div></div></div></div>`;
+
+  // 5. Profit by department (selected month)
+  const pr = dp.rows.map(r=>({d:r.dept, p:r.profit})).sort((a,b)=>b.p-a.p);
+  const PW=520, rh=36, px0=170, PH=pr.length*rh+20, pmx=Math.max(1, ...pr.map(r=>Math.abs(r.p))), neg = pr.some(r=>r.p<0), zero = neg ? px0+(PW-px0-70)*0.35 : px0, sc = (PW-zero-70)/pmx;
+  let psvg = `<svg viewBox="0 0 ${PW} ${PH}" width="100%" role="img" aria-label="Profit by department"><line x1="${zero}" x2="${zero}" y1="4" y2="${PH-8}" stroke="var(--line)"/>`;
+  pr.forEach((r,i)=>{ const yy = 10+i*rh, w = Math.abs(r.p)*sc, x = r.p<0 ? zero-w : zero;
+    psvg += `<text x="0" y="${yy+15}" font-size="12.5" fill="var(--ink)">${esc(r.d)}</text><rect x="${x}" y="${yy+2}" width="${Math.max(2,w)}" height="20" rx="4" fill="${r.p<0?'var(--neg)':'var(--pos)'}" fill-opacity=".85"><title>${esc(r.d)}: ${inr(r.p)}</title></rect>`;
+    psvg += `<text x="${r.p<0?x-6:x+w+6}" y="${yy+16}" font-size="12" font-weight="700" text-anchor="${r.p<0?'end':'start'}" fill="${r.p<0?'var(--neg)':'var(--ink)'}">${shortInr(r.p)}</text>`; });
+  psvg += '</svg>';
+  const profit = `<div class="panel"><div class="panel-head"><div><h3>Profit by department</h3><div class="sub">${monthLabel(finDashMonth)} · revenue net of commission, minus the department's salaries and expenses and its share of overhead</div></div></div><div class="panel-body">${psvg}
+    <div class="subtext" style="margin-top:6px;">Full breakdown in <a href="#" onclick="event.preventDefault();setSub('accounts','reports')">Accounts → Reports</a>.</div></div></div>`;
+
+  // 6. Cash & bank
+  const bankOf = n => { const b = bankAccounts.find(x=>x.name===n); return b ? b.bank : ''; };
+  const banks = `<div class="panel"><div class="panel-head"><h3>Cash &amp; bank</h3><span class="sub">${bs.cashAndBank.length} account${bs.cashAndBank.length===1?'':'s'}</span></div><div class="panel-body" style="padding-top:0;">
+    ${[...bs.cashAndBank].sort((a,b)=>b.balance-a.balance).map(b=>`<div style="display:flex;justify-content:space-between;gap:8px;padding:10px 0;border-bottom:1px solid var(--line);font-size:13px;"><div>${esc(b.name)}${bankOf(b.name)?`<small style="display:block;font-size:11.5px;color:var(--ink-faint);">${esc(bankOf(b.name))}</small>`:''}</div><b class="mono">${inr(b.balance)}</b></div>`).join('')}
+    <div style="display:flex;justify-content:space-between;font-weight:800;padding-top:10px;"><span>Total</span><span class="mono">${inr(cash)}</span></div></div></div>`;
+
+  return hero
+    + `<div class="grid-2">${ie}${ex}</div>`
+    + depts
+    + `<div class="grid-2" style="grid-template-columns:1fr 1fr;">${profit}${banks}</div>`;
+}
+function finOpenTargets(){
+  if(!isLeadershipRole(currentUser)) return;
+  const TG = (finTargets && finTargets.deptRevenue) || {}, depts = SERVICE_DEPARTMENTS;
+  showModal(`<div class="modal-head"><h3>Department revenue targets</h3><button class="modal-close" onclick="closeModal()"><svg class="icon" style="width:14px;height:14px"><use href="#i-x"/></svg></button></div>
+    <form id="f-fin-t"><div class="modal-body">
+      <div class="subtext">Monthly gross revenue. These are the same targets the department scores use.</div>
+      ${depts.map(d=>`<div style="display:grid;grid-template-columns:1fr 160px;gap:8px;align-items:center;font-size:13px;"><span>${esc(d)}</span><input class="field-input mono" type="number" min="0" step="10000" data-d="${esc(d)}" value="${TG[d]??''}" placeholder="0"></div>`).join('')}
+      <div class="subtext" id="fin-t-sum"></div>
+    </div>
+    <div class="modal-foot"><div></div><div style="display:flex;gap:8px;"><button type="button" class="btn ghost" onclick="closeModal()">Cancel</button><button type="submit" class="btn primary">Save</button></div></div></form>`);
+  const f = document.getElementById('f-fin-t'), sum = () => { document.getElementById('fin-t-sum').textContent = 'Company target: '+inr([...f.querySelectorAll('[data-d]')].reduce((a,i)=>a+(Number(i.value)||0),0))+' a month'; };
+  f.querySelectorAll('[data-d]').forEach(i=>i.oninput=sum); sum();
+  f.addEventListener('submit', async e=>{
+    e.preventDefault();
+    const deptRevenue = {}; f.querySelectorAll('[data-d]').forEach(i=>{ deptRevenue[i.dataset.d] = Math.max(0, Number(i.value)||0); });
+    try{ const r = await apiJson('/api/scores/targets', {method:'PUT', headers:{'Content-Type':'application/json'}, body:JSON.stringify({deptRevenue})}); finTargets = r.targets; closeModal(); toast('Targets saved'); render(); }
+    catch(err){ toast(err.message||"Couldn't save the targets"); }
+  });
+}
+
 function viewDashboard(){
   const openTasks = clientTasks.filter(t=>t.status!=="Done").length;
   const overdueTasks = clientTasks.filter(t=>t.status!=="Done" && t.due && t.due<TODAY).length;
@@ -4847,6 +4989,9 @@ function viewDashboard(){
   const deptCounts = DEPARTMENTS.map(d=>({d,n:employees.filter(e=>e.dept===d).length})).sort((a,b)=>b.n-a.n);
   const maxDept = Math.max(...deptCounts.map(x=>x.n));
 
+  if(isFinanceAdminUser(currentUser)) return `${financeDashboardHTML()}
+  <div class="panel"><div class="panel-head"><h3>Needs your review</h3></div><div class="panel-body">${needsReview.length ? needsReview.map(n=>`<div class="feed-item"><div class="feed-dot"></div><div><div class="feed-text"><strong>${n.txt}</strong></div><div class="feed-time">${n.sub}</div></div></div>`).join('') : '<div class="empty">Nothing waiting.</div>'}</div></div>
+  ${dashboardModuleOverviews()}`;
   return `
   <div class="banner">
     <svg class="icon" style="width:15px;height:15px"><use href="#i-sliders"/></svg>
@@ -9667,17 +9812,17 @@ function openEditTask(id){
 // data layer above, which now calls the server (the computation needs
 // cross-module payroll data only the server can read directly).
 const OVERHEAD_DEPTS = ["Administrative","Sales"];
-function acctProfitability(){
+function acctProfitability(embedded){
   const month = payroll.selectedMonth;
   const d = deptProfitability(month);
   const totals = d.rows.reduce((s,r)=>({grossRevenue:s.grossRevenue+r.grossRevenue, commission:s.commission+r.commission, revenue:s.revenue+r.revenue, directPayroll:s.directPayroll+r.directPayroll, directExpense:s.directExpense+r.directExpense, overheadShare:s.overheadShare+r.overheadShare, totalCost:s.totalCost+r.totalCost, profit:s.profit+r.profit}), {grossRevenue:0,commission:0,revenue:0,directPayroll:0,directExpense:0,overheadShare:0,totalCost:0,profit:0});
   const sorted = d.rows.slice().sort((a,b)=>b.profit-a.profit);
   const totalMargin = totals.revenue ? (totals.profit/totals.revenue*100) : null;
   return `
-  <div class="toolbar">
+  ${embedded?'':`  <div class="toolbar">
     <select class="select-sm" onchange="setPayrollMonth(this.value)">${Object.keys(payroll.history).sort().reverse().map(m=>`<option value="${m}" ${m===month?'selected':''}>${MONTH_LABEL[m]}</option>`).join("")}</select>
     <span class="faint" style="font-size:12px;">Revenue: Finance-approved payments received in ${MONTH_LABEL[month]}, net of sales commission · Costs: ${MONTH_LABEL[month]}</span>
-  </div>
+  </div>`}
   <div class="banner muted">
     <svg class="icon" style="width:15px;height:15px"><use href="#i-sliders"/></svg>
     <div><b>How the shared overhead is split.</b> Administrative &amp; Sales payroll (${inr(d.overheadPayroll)}, ${d.overheadHeadcount} people) + Rent (${inr(d.rent)}) + untagged/shared expenses (${inr(d.sharedExpenses)}) = ${inr(d.overheadPool)} pooled overhead this month, divided by ${d.totalHeadcount} client-facing heads = ${inr(Math.round(d.perHeadOverhead))} per person. Each department absorbs its own headcount × that rate — tag an expense to a department in Expenses to make it a direct cost instead. Revenue here is actual money in the door: only invoice payments Finance has approved (Accounts → Payment Receipts → Approve &amp; confirm), counted the month they were received — not the month invoiced — split across each invoice's department-tagged line items in proportion to their share of the bill, minus the ${Math.round(SALES_COMMISSION_RATE*100)}% sales commission it earns, since Sales draws no salary of its own. An invoice still awaiting approval contributes nothing yet — while costs are a full month's payroll.</div>
@@ -9720,9 +9865,6 @@ function acctProfitability(){
 // Overview shows exactly what Department Profitability shows — that's the
 // number that actually matters at a glance, more than a raw revenue/
 // receivables/payables/expenses/cash snapshot.
-function acctOverview(){
-  return acctProfitability();
-}
 // ---- Delete confirmation (quotes/invoices/payables/expenses/bank accounts) ----
 // Each kind maps to its own DELETE endpoint; the server is the real gatekeeper
 // on whether a delete is actually allowed (e.g. blocked once a payment's been
@@ -10966,6 +11108,7 @@ function acctReports(){
   const pl = computePL(month);
   const bs = computeBalanceSheet(month);
   const commissionRows = Object.keys(pl.commissionBySales).sort((a,b)=>pl.commissionBySales[b]-pl.commissionBySales[a]);
+  const deptProfit = acctProfitability(true);
   return `
   <div class="toolbar"><select class="select-sm" onchange="setPayrollMonth(this.value)">${Object.keys(payroll.history).sort().reverse().map(m=>`<option value="${m}" ${m===month?'selected':''}>${MONTH_LABEL[m]}</option>`).join("")}</select><div></div></div>
   <div class="banner muted"><svg class="icon" style="width:15px;height:15px"><use href="#i-sliders"/></svg><div>P&amp;L is accrual-basis (income when invoiced, expenses when incurred) for ${MONTH_LABEL[month]}. Click any line to see the individual records behind it. Liabilities below are grouped by their own liability account and only count what's due by the report date — recording a payment in Payables pays one down (and moves the bank balance) without ever touching P&amp;L again, since the expense was already recognized when it was incurred. Sales don't draw a salary — they earn ${Math.round(SALES_COMMISSION_RATE*100)}% commission on every payment Finance approves, logged automatically as a Commission payable. Payroll paid out through HR isn't posted to the bank ledger yet, so cash balances reflect invoice payments, payable settlements, expenses, transfers and journal entries only.</div></div>
@@ -11007,7 +11150,9 @@ function acctReports(){
         </tbody>
       </table></div>
     </div>
-  </div>`;
+  </div>
+  <h3 style="margin:22px 0 10px;font-size:15px;">Department profitability — ${MONTH_LABEL[month]}</h3>
+  ${deptProfit}`;
 }
 
 /* ===================== LOGIN GATE =====================

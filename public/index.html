@@ -194,6 +194,8 @@
   .panel-head .sub{font-size:var(--fs-sm);color:var(--ink-soft);margin-top:2px;}
   .panel-body{padding:16px 18px;}
   .grid-2{display:grid;grid-template-columns:1.5fr 1fr;gap:16px;align-items:start;}
+  .fin-hero{display:grid;grid-template-columns:minmax(220px,1.1fr) 2fr;overflow:hidden;padding:0;}
+  @media (max-width:860px){ .fin-hero{grid-template-columns:1fr;} }
   .stack{display:flex;flex-direction:column;gap:16px;}
 
   .table-wrap{overflow-x:auto;}
