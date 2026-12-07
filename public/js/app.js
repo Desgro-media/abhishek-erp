@@ -3023,7 +3023,7 @@ async function loadProdOverview(){ prodData = await apiJson(`/api/departments/pr
 async function loadProdMine(){ prodMine = await apiJson(`/api/departments/production/overview?month=${prodMonth}&mine=1`); }
 async function loadProdPerson(){ prodPerson = prodViewId ? await apiJson(`/api/departments/production/overview?month=${prodMonth}&employee=${prodViewId}`) : null; }
 function isProdMember(u){ return !!u && !u.isClient && (u.dept===PROD_DEPT || headDeptOf(u.name)===PROD_DEPT); }
-function prodReload(){ return nav.module==='workspace' ? loadProdMine() : Promise.all([loadProdOverview(), loadProdPerson()]); }
+function prodReload(){ return nav.module==='workspace' && nav.sub.workspace==='production' ? loadProdMine() : Promise.all([loadProdOverview(), loadProdPerson()]); }
 function prodSetMonth(m){ prodMonth = m; prodReload().then(render).catch(err=>toast(err.message||"Couldn't load")); }
 function prodMonthSelect(){ return `<select class="field-input" style="width:auto;padding:5px 8px;font-size:12px;" aria-label="Month" onchange="prodSetMonth(this.value)">${pmMonthOptions().map(m=>`<option value="${m}" ${m===prodMonth?'selected':''}>${monthLabel(m)}</option>`).join('')}</select>`; }
 function prodOpenPerson(id){ prodViewId = id; prodPerson = null; render(); window.scrollTo(0,0); loadProdPerson().then(render).catch(err=>{ prodViewId = null; toast(err.message||"Couldn't load"); render(); }); }
@@ -4585,7 +4585,7 @@ function visibleModulesLegacy(){
 // until a reload. Tabs that hold other people's actionable requests re-fetch each time they're opened.
 const TAB_REFRESH = {
   "hr/programs":[loadHrPrograms], "hr/overview":[loadHrPrograms],
-  "marketing/performance":[()=>loadMetaScore().catch(()=>{}), ()=>loadOwnAdMetrics().catch(()=>{})], "marketing/overview":[()=>loadMktTargets().catch(()=>{}), ()=>loadMetaScore(mktMonthNow()).catch(()=>{}), ()=>loadOwnAdMetrics().catch(()=>{}), ()=>loadSocial().catch(()=>{})], "workspace/overview":[()=>loadSocialStatus().catch(()=>{})],
+  "marketing/performance":[()=>loadMetaScore().catch(()=>{}), ()=>loadOwnAdMetrics().catch(()=>{})], "marketing/overview":[()=>loadMktTargets().catch(()=>{}), ()=>loadMetaScore(mktMonthNow()).catch(()=>{}), ()=>loadOwnAdMetrics().catch(()=>{}), ()=>loadSocial().catch(()=>{})], "workspace/overview":[()=>loadSocialStatus().catch(()=>{}), async ()=>{ await loadDeptHeads().catch(()=>{}); const d = currentUser && headDeptOf(currentUser.name); if(d) await Promise.all(deptPageJobs(d).map(j=>j())); }],
   "sales/overview":[()=>loadSalesOverview().catch(()=>{}), ()=>loadLeads().catch(()=>{})],
   "workspace/plan":[loadDeptHeads, loadActionPlans], "workspace/score":[loadDeptHeads, loadPmMine], "workspace/production":[loadDeptHeads, ()=>loadProdMine().catch(()=>{ prodMine = null; }), ()=>loadClients().catch(()=>{})], "workspace/sales":[()=>loadSalesOverview().catch(()=>{})], "workspace/plans":[loadDeptHeads, loadActionPlans],
   "calendar/main":[()=>loadCalendarDept().catch(()=>{}), ()=>loadCalendarPrograms().catch(()=>{}), ()=>loadCompanyEvents().catch(()=>{}), ()=>loadCalendarClientMeetings(), ()=>loadServiceBoards().catch(()=>{}), ()=>loadTasks().catch(()=>{}), ()=>loadPolicy().catch(()=>{})],
@@ -4601,10 +4601,12 @@ const TAB_REFRESH = {
 function canLoadQuotes(){ return !!(currentUser && (currentUser.isAdmin || (currentUser.roles||[]).some(r=>r==='SALES'||r==='SALES_HEAD'))); }
 function refreshTab(mid, sid){
   let jobs = TAB_REFRESH[mid+"/"+sid];
-  if(!jobs && mid==="departments") jobs = sid==="overview" ? [loadDeptHeads, loadDeptOverview, ()=>loadDeptScores().catch(()=>{})] : (deptFromSlug(sid) ? [loadDeptHeads, ()=>loadActionPlans().catch(()=>{}), ()=>loadDeptScores().catch(()=>{}), ()=>loadDeptSummary(deptFromSlug(sid)), ...(deptFromSlug(sid)==="Sales"?[()=>loadSalesOverview().catch(()=>{ salesOverviewData = null; }), ()=>loadLeads().catch(()=>{})]:[]), ...(deptFromSlug(sid)===PROD_DEPT?[()=>loadProdOverview().catch(()=>{ prodData = null; }), ()=>loadProdPerson().catch(()=>{ prodViewId = null; prodPerson = null; })]:[]), ...(deptFromSlug(sid)===PM_DEPT?[()=>loadPmTracking().catch(()=>{}), ()=>loadPmOverview().catch(()=>{ pmOverview = null; }), ()=>loadPmPerson().catch(()=>{ pmViewId = null; pmPerson = null; })]:[])] : null);
+  if(!jobs && mid==="departments") jobs = sid==="overview" ? [loadDeptHeads, loadDeptOverview, ()=>loadDeptScores().catch(()=>{})] : (deptFromSlug(sid) ? deptPageJobs(deptFromSlug(sid)) : null);
   if(!jobs) return;
   Promise.all(jobs.map(j=>j())).then(()=>{ if(nav.module===mid && nav.sub[mid]===sid && !nav.detail) render(); }).catch(err=>console.error("Couldn't refresh "+mid+"/"+sid, err));
 }
+// Everything one department page needs (Departments → <dept>, and a head's My Workspace → Overview).
+function deptPageJobs(d){ return [loadDeptHeads, ()=>loadActionPlans().catch(()=>{}), ()=>loadDeptScores().catch(()=>{}), ()=>loadDeptSummary(d), ...(d==="Sales"?[()=>loadSalesOverview().catch(()=>{ salesOverviewData = null; }), ()=>loadLeads().catch(()=>{})]:[]), ...(d===PROD_DEPT?[()=>loadProdOverview().catch(()=>{ prodData = null; }), ()=>loadProdPerson().catch(()=>{ prodViewId = null; prodPerson = null; })]:[]), ...(d===PM_DEPT?[()=>loadPmTracking().catch(()=>{}), ()=>loadPmOverview().catch(()=>{ pmOverview = null; }), ()=>loadPmPerson().catch(()=>{ pmViewId = null; pmPerson = null; })]:[])]; }
 function setModule(id){ if(!visibleModules().some(m=>m.id===id)) return; nav.module=id; nav.detail=null; render(); refreshTab(id, nav.sub[id]); }
 function setSub(mid, sid){ const mods=visibleModules(); const mod=mods.find(m=>m.id===mid); if(!mod) return; if(mod.sub && !mod.sub.some(s=>s.id===sid)) return; nav.module=mid; nav.sub[mid]=sid; nav.detail=null; render(); refreshTab(mid, sid); }
 function closeDetail(){ nav.detail=null; render(); }
@@ -5164,9 +5166,16 @@ function dashboardModuleOverviews(){
 // open tasks, and Notices posted by administration/HR (see hrNotices()). Nothing else belongs here.
 // A Sales sign-in gets a different overview entirely — see workspaceOverviewSales() below — since
 // their workspace is about attendance, commission and leaderboard rank, not client delivery tasks.
+// A department head's team, under their own cards on My Workspace → Overview: the whole department page (every person's
+// score and target, clients, approvals) with the same click-through into each person.
+function myTeamHTML(){
+  const d = currentUser && headDeptOf(currentUser.name);
+  if(!d) return '';
+  return `<div style="display:flex;align-items:baseline;gap:10px;margin:26px 0 12px;"><h2 style="margin:0;font-size:18px;">My team · ${esc(d)}</h2><span class="subtext">You head this department</span></div>${deptPage(d)}`;
+}
 function workspaceOverview(){
   if(!currentUser) return '';
-  if(isSalesRole(currentUser)) return workspaceOverviewSales();
+  if(isSalesRole(currentUser)) return workspaceOverviewSales() + myTeamHTML();
   const myTasks = clientTasks.filter(t=>isMyTask(t));
   const openTasks = myTasks.filter(t=>t.status!=="Done");
   const overdueTasks = myTasks.filter(t=>t.status!=="Done" && t.due && t.due<TODAY);
@@ -5194,7 +5203,8 @@ function workspaceOverview(){
       <div class="panel-head"><h3>Notices</h3><div class="sub">From administration and HR</div></div>
       <div class="panel-body">${recentNotices.length ? recentNotices.map(n=>`<div class="feed-item"><div class="feed-dot" style="background:var(--brand);"></div><div><div class="feed-text"><strong>${esc(n.title)}</strong></div><div class="feed-time">${esc(n.message)}</div><div class="feed-time" style="margin-top:2px;">${esc(n.postedBy)} · ${fmtDateShort(n.postedDate)}</div></div></div>`).join("") : '<div class="empty">No notices right now.</div>'}</div>
     </div>
-  </div>`;
+  </div>
+  ${myTeamHTML()}`;
 }
 function workspaceOverviewSales(){
   const att = attendanceToday[currentUser.id];
