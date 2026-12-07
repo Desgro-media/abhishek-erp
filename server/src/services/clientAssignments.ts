@@ -1,38 +1,39 @@
 import { prisma } from "../db/prisma";
 
-/* Who handles a client in a service department.
+/* Who handles a client in a service department. A client can have several handlers in a department.
 
-   Set by hand: Performance Marketing uses Client.pmOwnerId (its scorecard was built on it); every other service department
-   uses a ClientAssignment row. Performance Marketing not set by hand: the client's account manager (matched to a current
-   employee by name), marked `from: "am"`. Still nobody (or the person set has left): the department member who has most of the client's
-   tasks in that department — tasks on its service board, or ordinary tasks given to someone in the department — with the
-   most recent task breaking a tie. That one is marked `auto` so the page can say "from tasks". Nobody either way = null. */
+   Set by hand: a ClientAssignment row per person (every service department, Performance Marketing included).
+   Performance Marketing not set by hand: the client's account manager (matched to a current employee by name), marked
+   `from: "am"`. Still nobody (or everyone set has left): the department member who has most of the client's tasks in that
+   department — tasks on its service board, or ordinary tasks given to someone in the department — with the most recent
+   task breaking a tie. That one is marked `auto` so the page can say "from tasks". Nobody either way = an empty list.
+
+   Revenue for scoring is split equally between a client's handlers (see shareOf). */
 
 export const PM_DEPT = "Performance Marketing";
 export type Handler = { id: string; name: string; auto: boolean; from?: "am" | "tasks" };
 
-export async function handlersFor(dept: string, clientIds: string[]): Promise<Map<string, Handler | null>> {
-  const out = new Map<string, Handler | null>(clientIds.map((id) => [id, null]));
+export async function handlersFor(dept: string, clientIds: string[]): Promise<Map<string, Handler[]>> {
+  const out = new Map<string, Handler[]>(clientIds.map((id) => [id, []]));
   if (!clientIds.length) return out;
 
   const live = (e: { employmentStatus: string } | null | undefined) => !!e && e.employmentStatus !== "LEFT";
+  const rows = await prisma.clientAssignment.findMany({ where: { dept, clientId: { in: clientIds } }, orderBy: { createdAt: "asc" }, select: { clientId: true, employee: { select: { id: true, name: true, employmentStatus: true } } } });
+  rows.forEach((r) => { if (live(r.employee)) out.get(r.clientId)!.push({ id: r.employee.id, name: r.employee.name, auto: false }); });
+
   if (dept === PM_DEPT) {
-    const rows = await prisma.client.findMany({ where: { id: { in: clientIds } }, select: { id: true, accountManager: true, pmOwner: { select: { id: true, name: true, employmentStatus: true } } } });
-    rows.forEach((r) => { if (live(r.pmOwner)) out.set(r.id, { id: r.pmOwner!.id, name: r.pmOwner!.name, auto: false }); });
     // Not set by hand: the account manager handles it.
+    const cs = await prisma.client.findMany({ where: { id: { in: clientIds.filter((id) => !out.get(id)!.length) } }, select: { id: true, accountManager: true } });
     const amName = (n: string | null) => (n ?? "").trim().toLowerCase();
-    const wanted = [...new Set(rows.filter((r) => !out.get(r.id) && amName(r.accountManager)).map((r) => r.accountManager!.trim()))];
+    const wanted = [...new Set(cs.filter((r) => amName(r.accountManager)).map((r) => r.accountManager!.trim()))];
     if (wanted.length) {
       const ams = await prisma.employee.findMany({ where: { employmentStatus: { not: "LEFT" }, name: { in: wanted, mode: "insensitive" } }, select: { id: true, name: true } });
       const byAm = new Map(ams.map((e) => [amName(e.name), e]));
-      rows.forEach((r) => { const e = !out.get(r.id) && byAm.get(amName(r.accountManager)); if (e) out.set(r.id, { id: e.id, name: e.name, auto: true, from: "am" }); });
+      cs.forEach((r) => { const e = byAm.get(amName(r.accountManager)); if (e) out.set(r.id, [{ id: e.id, name: e.name, auto: true, from: "am" }]); });
     }
-  } else {
-    const rows = await prisma.clientAssignment.findMany({ where: { dept, clientId: { in: clientIds } }, select: { clientId: true, employee: { select: { id: true, name: true, employmentStatus: true } } } });
-    rows.forEach((r) => { if (live(r.employee)) out.set(r.clientId, { id: r.employee.id, name: r.employee.name, auto: false }); });
   }
 
-  const open = clientIds.filter((id) => !out.get(id));
+  const open = clientIds.filter((id) => !out.get(id)!.length);
   if (!open.length) return out;
   const members = await prisma.employee.findMany({ where: { dept, employmentStatus: { not: "LEFT" } }, select: { id: true, name: true } });
   const byName = new Map(members.map((m) => [m.name, m]));
@@ -48,22 +49,26 @@ export async function handlersFor(dept: string, clientIds: string[]): Promise<Ma
     });
     const best = [...tally.entries()].sort((a, b) => b[1].n - a[1].n || b[1].last - a[1].last)[0];
     const m = best && byName.get(best[0]);
-    if (m) out.set(id, { id: m.id, name: m.name, auto: true, from: "tasks" });
+    if (m) out.set(id, [{ id: m.id, name: m.name, auto: true, from: "tasks" }]);
   }
   return out;
 }
 
-/** Set (or clear, with null) who handles a client in a department. Returns the employee id it replaced. */
-export async function setHandler(dept: string, clientId: string, employeeId: string | null, by: string): Promise<string | null> {
-  if (dept === PM_DEPT) {
-    const c = await prisma.client.findUnique({ where: { id: clientId }, select: { pmOwnerId: true } });
-    await prisma.client.update({ where: { id: clientId }, data: { pmOwnerId: employeeId } });
-    return c?.pmOwnerId ?? null;
-  }
-  const before = await prisma.clientAssignment.findUnique({ where: { clientId_dept: { clientId, dept } } });
-  if (employeeId) await prisma.clientAssignment.upsert({ where: { clientId_dept: { clientId, dept } }, create: { clientId, dept, employeeId, updatedBy: by }, update: { employeeId, updatedBy: by } });
-  else if (before) await prisma.clientAssignment.delete({ where: { id: before.id } });
-  return before?.employeeId ?? null;
+/** The share of a client that counts for one person: 1 ÷ number of handlers, or 0 if they don't handle it. */
+export const shareOf = (list: Handler[] | undefined, employeeId: string) => (list && list.some((h) => h.id === employeeId) ? 1 / list.length : 0);
+export const handles = (list: Handler[] | undefined, employeeId: string) => !!list && list.some((h) => h.id === employeeId);
+
+/** Set who handles a client in a department (an empty list = back to automatic). Returns the employee ids it replaced. */
+export async function setHandlers(dept: string, clientId: string, employeeIds: string[], by: string): Promise<string[]> {
+  const ids = [...new Set(employeeIds)];
+  const before = (await prisma.clientAssignment.findMany({ where: { clientId, dept }, orderBy: { createdAt: "asc" }, select: { employeeId: true } })).map((r) => r.employeeId);
+  await prisma.$transaction([
+    prisma.clientAssignment.deleteMany({ where: { clientId, dept, employeeId: { notIn: ids } } }),
+    ...ids.filter((id) => !before.includes(id)).map((employeeId) => prisma.clientAssignment.create({ data: { clientId, dept, employeeId, updatedBy: by } })),
+    // Kept in step for anything still reading the old single owner.
+    ...(dept === PM_DEPT ? [prisma.client.update({ where: { id: clientId }, data: { pmOwnerId: [...before.filter((x) => ids.includes(x)), ...ids.filter((x) => !before.includes(x))][0] ?? null } })] : []),
+  ]);
+  return before;
 }
 
 /* A department's share of invoices, per client: billed (issued that month), received (payments that month) and still

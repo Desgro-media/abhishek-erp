@@ -2651,26 +2651,33 @@ function ptSwitch(v){ const w = window.__pt; const keep = v; if(!ptCollect()){ p
 function ptAddType(){ const w = window.__pt; if(!ptCollect()) return; let n = 'New type', i = 2; while(w.order.includes(n)) n = 'New type '+(i++); w.order.push(n); w.work[n] = [{name:'Brief',days:1}]; w.sel = n; ptRender(); }
 function ptRemoveType(){ const w = window.__pt; if(w.order.length<=1){ toast("Keep at least one project type"); return; } w.order = w.order.filter(k=>k!==w.sel); delete w.work[w.sel]; w.sel = w.order[0]; ptRender(); }
 function ptAddRow(){ document.getElementById('pt-rows').insertAdjacentHTML('beforeend', ptRowHTML({name:'',days:1})); }
-// "Handled by" cell: the person set by the head, or (faint) the one worked out from tasks.
+// "Handled by" cell: the people set by the head (a client can have several), or (faint) the one worked out from tasks.
 function handledByHTML(h){
+  if(Array.isArray(h)){ if(h.length>1) return `<span style="font-weight:700;font-size:12.5px;">${h.map(x=>esc(x.name)).join(', ')}</span><div class="subtext" title="Revenue for scoring is split equally between them">shared by ${h.length}</div>`; h = h[0]; }
   if(!h) return '<span class="neg" style="font-size:12px;font-weight:700;">Not assigned</span>';
   const note = !h.auto ? '' : h.from==='am' ? '<div class="subtext" title="No one is set for this client, so its account manager handles it">account manager</div>' : '<div class="subtext" title="No one is set for this client, so this is whoever has most of its tasks in the department">from tasks</div>';
   return `<span style="font-weight:700;font-size:12.5px;">${esc(h.name)}</span>${note}`;
 }
+// Tick-box list of people for "Handled by" (several allowed). None ticked = automatic.
+function handlerPickerHTML(people, current, autoText){
+  const cur = new Set((current||[]).filter(h=>!h.auto).map(h=>h.id));
+  const list = people.concat((current||[]).filter(h=>!h.auto && !people.some(p=>p.id===h.id)));
+  return `<div style="display:flex;flex-direction:column;gap:6px;max-height:240px;overflow:auto;border:1px solid var(--line);border-radius:8px;padding:8px 10px;">${list.map(p=>`<label style="display:flex;gap:8px;align-items:center;font-size:13px;cursor:pointer;"><input type="checkbox" name="handler" value="${p.id}" ${cur.has(p.id)?'checked':''}> ${esc(p.name)}</label>`).join('') || '<span class="subtext">No one in the department yet</span>'}</div>
+    <div class="subtext">Tick one or more. With nobody ticked: ${autoText}. A shared client's revenue is split equally between them for scoring.</div>`;
+}
+const pickedHandlers = form => [...form.querySelectorAll('input[name=handler]:checked')].map(i=>i.value);
 function openAssignClientHandler(d, clientId){
   const s = deptSummaries[d], c = s && s.clients.find(x=>x.id===clientId); if(!c || !s.canAssign) return;
-  const cur = c.handledBy && !c.handledBy.auto ? c.handledBy.id : "";
   showModal(`
     <div class="modal-head"><h3>Who handles ${esc(c.name)}?</h3><button class="modal-close" onclick="closeModal()"><svg class="icon" style="width:14px;height:14px"><use href="#i-x"/></svg></button></div>
     <form id="f-client-handler"><div class="modal-body">
-      <div><label class="field-label" for="ch-emp">${esc(d)}</label><select class="field-input" id="ch-emp" name="emp"><option value="">Automatic — whoever has most of its tasks</option>${s.team.map(e=>`<option value="${e.employeeId}" ${cur===e.employeeId?'selected':''}>${esc(e.name)}</option>`).join('')}</select>
-      <div class="subtext">This client counts toward that person's clients, rating and score on this page.</div></div>
+      <div><label class="field-label">${esc(d)}</label>${handlerPickerHTML(s.team.map(e=>({id:e.employeeId, name:e.name})), c.handlers || (c.handledBy?[c.handledBy]:[]), 'whoever has most of its tasks')}</div>
     </div>
     <div class="modal-foot"><div></div><div style="display:flex;gap:8px;"><button type="button" class="btn ghost" onclick="closeModal()">Cancel</button><button type="submit" class="btn primary">Save</button></div></div></form>`);
   document.getElementById("f-client-handler").addEventListener("submit", async e=>{
     e.preventDefault();
     try{
-      await apiJson(`/api/departments/${encodeURIComponent(d)}/clients/${clientId}/handler`, {method:"PUT", headers:{"Content-Type":"application/json"}, body:JSON.stringify({employeeId:new FormData(e.target).get("emp")||null})});
+      await apiJson(`/api/departments/${encodeURIComponent(d)}/clients/${clientId}/handler`, {method:"PUT", headers:{"Content-Type":"application/json"}, body:JSON.stringify({employeeIds:pickedHandlers(e.target)})});
       await Promise.all([loadDeptSummary(d), d===PM_DEPT?loadPmTracking():null]); closeModal(); toast("Saved"); render();
     }catch(err){ toast(err.message || "Couldn't save"); }
   });
@@ -2715,7 +2722,7 @@ function deptPage(d){
     <div class="panel-head"><div><h3>Clients</h3><div class="sub">${s.clients.length} active client${s.clients.length===1?'':'s'} taking ${esc(d.toLowerCase())} · who handles each</div></div></div>
     <div class="table-wrap"><table class="data"><thead><tr><th>Client</th><th>Handled by</th><th>Rating · ${M}</th><th class="num">Open tasks</th><th></th></tr></thead><tbody>${s.clients.map(c=>`<tr class="row-click" ${(clientById(c.id)?`onclick="goToClient('${c.id}')"`:'')}>
       <td><div style="font-weight:700;">${esc(c.name)}</div><div class="subtext">${esc(c.accountManager||'')}</div></td>
-      <td><div style="display:flex;align-items:center;gap:6px;white-space:nowrap;"><div>${handledByHTML(c.handledBy)}</div>${s.canAssign?`<button class="btn btn-sm ghost" style="padding:2px 6px;" title="Change who handles this client" onclick="event.stopPropagation();openAssignClientHandler('${esc(d)}','${c.id}')"><svg class="icon" style="width:11px;height:11px"><use href="#i-edit"/></svg></button>`:''}</div></td>
+      <td><div style="display:flex;align-items:center;gap:6px;white-space:nowrap;"><div>${handledByHTML(c.handlers || c.handledBy)}</div>${s.canAssign?`<button class="btn btn-sm ghost" style="padding:2px 6px;" title="Change who handles this client" onclick="event.stopPropagation();openAssignClientHandler('${esc(d)}','${c.id}')"><svg class="icon" style="width:11px;height:11px"><use href="#i-edit"/></svg></button>`:''}</div></td>
       <td style="white-space:nowrap;">${c.rating!=null?`${starBarHTML(c.rating, 11)} <b class="mono">${c.rating}</b>`:'<span class="faint" style="font-size:11.5px;">not rated</span>'}</td>
       <td class="num mono">${c.openTasks||'—'}</td>
       <td class="num">${c.rating==null?`<button class="btn btn-sm ghost" onclick="event.stopPropagation();openClientFeedbackLink('${c.id}')"><svg class="icon" style="width:12px;height:12px"><use href="#i-link"/></svg>Ask</button>`:''}</td></tr>`).join('') || `<tr><td colspan="5"><div class="empty">No active clients.</div></td></tr>`}</tbody></table></div>
@@ -2795,7 +2802,8 @@ function pmDeptPageHTML(s, actions){
   const T = t.targets, dup = pmDuplicates(t.clients);
   const ratedN = t.clients.filter(c=>c.rating!=null).length;
   const people = t.scorecard;
-  const clientsOf = id => t.clients.filter(c=>c.owner && c.owner.id===id);
+  const ownedBy = (c, id) => (c.owners || (c.owner?[c.owner]:[])).some(o=>o.id===id);
+  const clientsOf = id => t.clients.filter(c=>ownedBy(c, id));
 
   // 1. Header: who, month, targets and the department score.
   const sc = t.deptScore;
@@ -2866,7 +2874,7 @@ function pmDeptPageHTML(s, actions){
   const withClients = people.filter(p=>clientsOf(p.employeeId).length);
   if(pmFilter!=='All' && !people.some(p=>p.employeeId===pmFilter)) pmFilter = 'All';
   const fName = pmFilter==='All' ? null : (people.find(p=>p.employeeId===pmFilter)||{}).name;
-  const rows = t.clients.filter(c=>pmFilter==='All' || (c.owner && c.owner.id===pmFilter))
+  const rows = t.clients.filter(c=>pmFilter==='All' || (c.owners || (c.owner?[c.owner]:[])).some(o=>o.id===pmFilter))
     .sort((a,b)=>((b.revenue?b.revenue.outstanding:0)-(a.revenue?a.revenue.outstanding:0)) || (b.spend-a.spend) || a.name.localeCompare(b.name));
   const flags = c => { const f = [];
     if(!c.owner) f.push(pill('Not assigned','neg'));
@@ -2883,7 +2891,7 @@ function pmDeptPageHTML(s, actions){
     <div class="table-wrap"><table class="data"><thead><tr><th>Client</th><th>Handled by</th>${money?'<th class="num">Collected</th><th class="num">Due</th>':''}<th class="num">Rating</th><th>Last meeting</th><th>Flags</th><th></th></tr></thead>
     <tbody>${rows.map(c=>`<tr class="row-click" ${clientById(c.id)?`onclick="goToClient('${c.id}')"`:''}>
       <td><div style="font-weight:700;">${esc(c.name)}</div>${c.spend||c.leads?`<div class="subtext">${c.spend?adMoney(c.spend, c.currency)+' spend':''}${c.spend&&c.leads?' · ':''}${c.leads?c.leads+' leads':''}</div>`:''}</td>
-      <td style="white-space:nowrap;">${handledByHTML(c.owner)}</td>
+      <td style="white-space:nowrap;">${handledByHTML(c.owners || c.owner)}</td>
       ${money?`<td class="num">${pmMoneyCell(c.revenue,'collected')}</td><td class="num">${pmMoneyCell(c.revenue,'outstanding')}</td>`:''}
       <td class="num" style="white-space:nowrap;">${pmStars(c.rating)}</td>
       <td style="white-space:nowrap;font-size:12.5px;">${pmMeetCell(c, t.month)}</td>
@@ -3064,7 +3072,7 @@ function openPmClient(id){
   showModal(`
     <div class="modal-head"><h3>${esc(c.name)}</h3><button class="modal-close" onclick="closeModal()"><svg class="icon" style="width:14px;height:14px"><use href="#i-x"/></svg></button></div>
     <form id="f-pm-client"><div class="modal-body">
-      <div><label class="field-label" for="pm-owner">Handled by</label><select class="field-input" id="pm-owner" name="owner"><option value="">Automatic — the account manager${c.owner&&c.owner.auto?' (now '+esc(c.owner.name)+')':''}</option>${t.team.concat(c.owner && !c.owner.auto && !t.team.some(e=>e.id===c.owner.id)?[c.owner]:[]).map(e=>`<option value="${e.id}" ${c.owner&&!c.owner.auto&&c.owner.id===e.id?'selected':''}>${esc(e.name)}</option>`).join('')}</select><div class="subtext">The person who runs this client's ads. Their score counts this client.</div></div>
+      <div><label class="field-label">Handled by</label>${handlerPickerHTML(t.team, c.owners || (c.owner?[c.owner]:[]), 'the account manager'+(c.owner&&c.owner.auto?' (now '+esc(c.owner.name)+')':''))}</div>
       <div><label class="field-label" for="pm-target">Target cost per lead (${esc(c.currency)})</label><input class="field-input mono" id="pm-target" name="target" type="number" min="0" step="0.01" value="${c.targetCpl!=null?c.targetCpl:''}" placeholder="Leave empty for no target"></div>
       <div><label class="field-label" for="pm-status">Campaign status</label><select class="field-input" id="pm-status" name="status"><option value="">Not set</option>${t.statuses.map(s2=>`<option ${c.campaignStatus===s2?'selected':''}>${s2}</option>`).join('')}</select></div>
       <div class="subtext">Budget comes from the client's campaign brief (client page).</div>
@@ -3075,7 +3083,7 @@ function openPmClient(id){
     const f = new FormData(e.target), target = String(f.get("target")||"").trim();
     if(target && !(Number(target)>0)){ toast("Target must be more than 0"); return; }
     try{
-      await apiJson(`/api/departments/pm/clients/${id}`, {method:"PUT", headers:{"Content-Type":"application/json"}, body:JSON.stringify({ownerId:f.get("owner")||null, targetCpl:target?Number(target):null, campaignStatus:f.get("status")||null})});
+      await apiJson(`/api/departments/pm/clients/${id}`, {method:"PUT", headers:{"Content-Type":"application/json"}, body:JSON.stringify({ownerIds:pickedHandlers(e.target), targetCpl:target?Number(target):null, campaignStatus:f.get("status")||null})});
       await Promise.all([loadPmTracking(), loadPmOverview().catch(()=>{}), loadDeptSummary(PM_DEPT).catch(()=>{})]); closeModal(); toast("Saved"); render();
     }catch(err){ toast(err.message || "Couldn't save"); }
   });

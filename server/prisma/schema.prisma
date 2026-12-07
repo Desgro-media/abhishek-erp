@@ -1057,8 +1057,9 @@ model Client {
   assignments   ClientAssignment[]
 }
 
-// Who handles a client in a service department (Marketing Consultation, Web Development, Production, Graphic Design). One
-// person per client per department, set by the department head or leadership. Performance Marketing keeps Client.pmOwnerId.
+// Who handles a client in a service department (every service department, Performance Marketing included). One row per
+// person: a client can have several handlers in a department. Set by the department head or leadership. Client.pmOwnerId
+// mirrors the first Performance Marketing handler and is no longer read.
 // With no row here, the department page names the department member who has most of the client's tasks ("from tasks").
 model ClientAssignment {
   id         String   @id @default(uuid())
@@ -1071,7 +1072,8 @@ model ClientAssignment {
   createdAt  DateTime @default(now()) @map("created_at")
   updatedAt  DateTime @updatedAt @map("updated_at")
 
-  @@unique([clientId, dept])
+  @@unique([clientId, dept, employeeId])
+  @@index([clientId, dept])
   @@index([employeeId])
   @@map("client_assignments")
 }

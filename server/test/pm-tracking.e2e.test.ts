@@ -69,6 +69,7 @@ before(async () => {
   created.clients.push(c.id); clientId = c.id;
   const other = await prisma.client.create({ data: { clientCode: `PMC2-${run}`, name: `Other ${run}`, services: [PM], status: "ACTIVE", onboardedAt: new Date("2026-09-01"), pmOwnerId: member2.id } });
   created.clients.push(other.id);
+  await prisma.clientAssignment.create({ data: { clientId: other.id, dept: PM, employeeId: member2.id, updatedBy: "t" } });
   await prisma.clientAdAccess.create({ data: { clientId: c.id, platform: "Meta", status: "GRANTED", updatedBy: "t" } });
   await prisma.clientAdMetric.create({ data: { clientId: c.id, date: new Date("2026-09-28"), spend: 500, leads: 5, purchases: 0, revenue: 0, createdAt: new Date("2026-09-28T12:00:00Z") } });
   await prisma.clientAdMetric.create({ data: { clientId: c.id, date: new Date("2026-09-29"), spend: 500, leads: 3, purchases: 0, revenue: 0, createdAt: new Date("2026-10-05T12:00:00Z") } });
@@ -197,4 +198,22 @@ test("PM targets: head or leadership only, validated, per-person target used, ke
     if (before) await prisma.scoreSettings.update({ where: { id: 1 }, data: { targets: before.targets as object } });
     else await prisma.scoreSettings.deleteMany({ where: { id: 1 } });
   }
+});
+
+test("several people can handle one client: it counts for each, and empty goes back to automatic", async () => {
+  const r = await call("PUT", `/departments/pm/clients/${clientId}`, tok.head, { ownerIds: [emp.member, emp.member2] });
+  assert.equal(r.status, 200);
+  const t = await call("GET", `/departments/pm/tracking?month=${MONTH}`, tok.head);
+  const c = t.body.clients.find((x: any) => x.id === clientId);
+  assert.deepEqual(c.owners.map((o: any) => o.id).sort(), [emp.member, emp.member2].sort());
+  assert.equal(t.body.scorecard.find((x: any) => x.employeeId === emp.member2).clients, 2);
+  assert.equal(t.body.scorecard.find((x: any) => x.employeeId === emp.member).clients, 1);
+  // The member sees the shared client in their own view too.
+  const m2 = await call("GET", `/departments/pm/tracking?month=${MONTH}`, tok.member2);
+  assert.ok(m2.body.clients.some((x: any) => x.id === clientId));
+  // Back to one person.
+  assert.equal((await call("PUT", `/departments/pm/clients/${clientId}`, tok.head, { ownerIds: [emp.member] })).status, 200);
+  const rows = await prisma.clientAssignment.findMany({ where: { clientId, dept: PM } });
+  assert.deepEqual(rows.map((x) => x.employeeId), [emp.member]);
+  assert.equal((await prisma.client.findUnique({ where: { id: clientId } }))?.pmOwnerId, emp.member, "the old single owner is kept in step");
 });

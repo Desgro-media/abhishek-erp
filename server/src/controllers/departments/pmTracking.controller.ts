@@ -4,7 +4,7 @@ import { prisma } from "../../db/prisma";
 import { asyncHandler } from "../../utils/asyncHandler";
 import { recordAudit } from "../../services/audit.service";
 import { isLeadership, headedDepartments, ledDepartments } from "../../services/departmentAccess";
-import { handlersFor, revenueByClient, sumMoney, type Money } from "../../services/clientAssignments";
+import { handlersFor, handles, revenueByClient, setHandlers, shareOf, sumMoney, type Money } from "../../services/clientAssignments";
 import { getTargets, elapsedShare, deptClientScore, prevMonthOf } from "../../services/scores";
 import { targetsSchema } from "./scores.controller";
 
@@ -21,8 +21,8 @@ import { targetsSchema } from "./scores.controller";
    A part with nothing to measure is left out and the rest are re-weighted. The head (or leadership) can then add or take
    off up to 10 points with a reason; the final score stays within 0–100.
 
-   Who runs a client: Client.pmOwnerId when the head has set it, otherwise the Performance Marketing member with most of the
-   client's tasks (shown as "from tasks"); see services/clientAssignments.
+   Who runs a client: the people the head has set (a client can have several; its revenue is split equally between them),
+   otherwise the account manager or the member with most of the client's tasks; see services/clientAssignments.
 
    Money (leadership and the head only): each client's share of invoices — billed and received this month, still outstanding —
    totalled per person for the clients they run. Reviews: this month's Performance Marketing ratings, with who runs the client.
@@ -53,7 +53,7 @@ async function accessOf(u: Caller) {
   let member = false;
   if (u.employeeId) {
     const e = await prisma.employee.findUnique({ where: { id: u.employeeId }, select: { dept: true } });
-    member = e?.dept === PM || (await prisma.client.count({ where: { pmOwnerId: u.employeeId } })) > 0;
+    member = e?.dept === PM || (await prisma.clientAssignment.count({ where: { dept: PM, employeeId: u.employeeId } })) > 0;
   }
   return { leader, head, lead, member, seeAll: leader || head || lead, manage: leader || head, money: leader || head };
 }
@@ -72,8 +72,7 @@ export async function pmTracking(month: string, onlyEmployeeId: string | null, o
   const all = await prisma.client.findMany({
     where: { services: { has: PM }, status: "ACTIVE", archivedAt: null, onboardedAt: { lte: new Date(`${last}T00:00:00Z`) } },
     select: {
-      id: true, name: true, accountManager: true, adCurrency: true, onboardedAt: true, pmOwnerId: true,
-      pmOwner: { select: { id: true, name: true } },
+      id: true, name: true, accountManager: true, adCurrency: true, onboardedAt: true,
       adAccess: { select: { status: true, platform: true } },
       campaignBrief: { select: { budget: true, targetCpl: true, campaignStatus: true } },
       adMetrics: { where: { date: { gte: new Date(`${first}T00:00:00Z`), lte: new Date(`${last}T00:00:00Z`) } }, select: { date: true, spend: true, leads: true, createdAt: true } },
@@ -83,13 +82,13 @@ export async function pmTracking(month: string, onlyEmployeeId: string | null, o
     orderBy: { name: "asc" },
   });
   const handlers = await handlersFor(PM, all.map((c) => c.id));
-  const clients = onlyEmployeeId ? all.filter((c) => handlers.get(c.id)?.id === onlyEmployeeId) : all;
+  const clients = onlyEmployeeId ? all.filter((c) => handles(handlers.get(c.id), onlyEmployeeId)) : all;
   // Revenue always counts toward the score; the amounts themselves only go out to leadership and the head.
   const revenueAll = await revenueByClient(PM, month, clients.map((c) => c.id));
   const revenue = opts.money ? revenueAll : null;
 
   const team = await prisma.employee.findMany({
-    where: onlyEmployeeId ? { id: onlyEmployeeId } : { OR: [{ dept: PM, employmentStatus: { not: "LEFT" } }, { id: { in: [...handlers.values()].filter((h) => h).map((h) => h!.id) } }] },
+    where: onlyEmployeeId ? { id: onlyEmployeeId } : { OR: [{ dept: PM, employmentStatus: { not: "LEFT" } }, { id: { in: [...handlers.values()].flat().map((h) => h.id) } }] },
     select: { id: true, employeeCode: true, name: true, role: true, dept: true },
     orderBy: { name: "asc" },
   });
@@ -116,8 +115,9 @@ export async function pmTracking(month: string, onlyEmployeeId: string | null, o
     const tracked = c.adAccess?.status === "GRANTED";
     const onboarded = ymd(c.onboardedAt);
     const logged = new Map(c.adMetrics.map((m) => [ymd(m.date), m.createdAt]));
-    const h = handlers.get(c.id) ?? null;
-    const due = tracked ? workDays.filter((d) => d >= onboarded && !onLeave(h?.id ?? null, d)) : [];
+    const hs = handlers.get(c.id) ?? [], h = hs[0] ?? null;
+    // A day is excused only when everyone who handles the client is on leave.
+    const due = tracked ? workDays.filter((d) => d >= onboarded && !(hs.length && hs.every((x) => onLeave(x.id, d)))) : [];
     const missing = due.filter((d) => !logged.has(d));
     // In by the end of the next day (IST): logged on the day itself or the morning after counts as on time.
     const onTime = due.filter((d) => { const at = logged.get(d); return at && istYmd(at) <= addDays(d, 1); });
@@ -125,6 +125,7 @@ export async function pmTracking(month: string, onlyEmployeeId: string | null, o
     return {
       id: c.id, name: c.name, currency: c.adCurrency, accountManager: c.accountManager ?? "",
       owner: h ? { id: h.id, name: h.name, auto: h.auto, from: h.from ?? null } : null,
+      owners: hs.map((x) => ({ id: x.id, name: x.name, auto: x.auto, from: x.from ?? null })),
       revenue: revenue ? revenue.get(c.id) ?? { billed: 0, collected: 0, outstanding: 0 } : null,
       platform: c.adAccess?.platform ?? null, access: c.adAccess?.status ?? null,
       budget: c.campaignBrief?.budget ?? null, targetCpl: target, campaignStatus: c.campaignBrief?.campaignStatus ?? null,
@@ -135,12 +136,14 @@ export async function pmTracking(month: string, onlyEmployeeId: string | null, o
   });
 
   const scorecard = team.map((e) => {
-    const mine = rows.filter((r) => r.owner?.id === e.id);
+    const mine = rows.filter((r) => handles(handlers.get(r.id), e.id));
+    // A client shared by several people counts as a fraction for each of them (revenue and their share of the target).
+    const share = (id: string) => shareOf(handlers.get(id), e.id), held = mine.reduce((s, r) => s + share(r.id), 0);
     const ratings = mine.filter((r) => r.rating != null).map((r) => r.rating as number);
     const avg = ratings.length ? ratings.reduce((s, x) => s + x, 0) / ratings.length : null;
     const manual = targets.pm.person[e.id];
-    const target = manual != null ? manual : all.length ? (deptTarget * mine.length) / all.length : 0, due = target * paced;
-    const got = mine.reduce((s, r) => s + (revenueAll.get(r.id)?.collected ?? 0), 0);
+    const target = manual != null ? manual : all.length ? (deptTarget * held) / all.length : 0, due = target * paced;
+    const got = mine.reduce((s, r) => s + (revenueAll.get(r.id)?.collected ?? 0) * share(r.id), 0);
     const parts = {
       revenue: due > 0 ? { value: Math.min(1, got / due), detail: opts.money ? `${inr(got)} of ${inr(target)}${paced < 1 ? " · paced" : ""}` : `${Math.round((100 * got) / due)}% of target` } : null,
       rating: avg != null ? { value: avg / 5, detail: `${round2(avg)} ★ average` } : null,
@@ -154,14 +157,14 @@ export async function pmTracking(month: string, onlyEmployeeId: string | null, o
     return {
       employeeId: e.id, id: e.employeeCode, name: e.name, role: e.role, clients: mine.length,
       parts: Object.fromEntries(Object.entries(parts).map(([k, p]) => [k, p ? { pct: Math.round(p.value * 100), detail: p.detail } : null])),
-      revenue: revenue ? sumMoney(mine.map((r) => r.revenue as Money)) : null,
+      revenue: revenue ? sumMoney(mine.map((r) => { const m = r.revenue as Money, f = share(r.id); return { billed: Math.round(m.billed * f), collected: Math.round(m.collected * f), outstanding: Math.round(m.outstanding * f) }; })) : null,
       target: opts.money ? Math.round(target) : null, targetSetByHand: manual != null,
       rating: ratings.length ? round2(ratings.reduce((s, x) => s + x, 0) / ratings.length) : null,
       auto, adjustment: adj ? { points: adj.points, reason: adj.reason, by: adj.updatedBy, at: ymd(adj.updatedAt) } : null, score,
     };
   });
 
-  const reviews = clients.flatMap((c) => c.feedback.map((f) => ({ clientId: c.id, client: c.name, handledBy: handlers.get(c.id)?.name ?? null, rating: f.rating, comment: f.comment, via: f.via, by: f.by, date: ymd(f.date) })))
+  const reviews = clients.flatMap((c) => c.feedback.map((f) => ({ clientId: c.id, client: c.name, handledBy: (handlers.get(c.id) ?? []).map((h) => h.name).join(", ") || null, rating: f.rating, comment: f.comment, via: f.via, by: f.by, date: ymd(f.date) })))
     .sort((a, b) => b.date.localeCompare(a.date));
   const totals = {
     revenue: revenue ? sumMoney(rows.map((r) => r.revenue as Money)) : null,
@@ -199,6 +202,7 @@ export const getPmTracking: RequestHandler = asyncHandler(async (req, res) => {
 
 const clientBody = z.object({
   ownerId: z.string().uuid().nullable().optional(),
+  ownerIds: z.array(z.string().uuid()).max(10).optional(),
   targetCpl: z.number().positive().max(1e9).nullable().optional(),
   campaignStatus: z.enum(CAMPAIGN_STATUSES).nullable().optional(),
 });
@@ -209,18 +213,20 @@ export const setPmClient: RequestHandler = asyncHandler(async (req, res) => {
   const parsed = clientBody.safeParse(req.body);
   if (!parsed.success) return res.status(400).json({ error: "Invalid request" });
   const b = parsed.data;
-  const client = await prisma.client.findUnique({ where: { id: req.params.clientId }, select: { id: true, services: true, pmOwnerId: true, campaignBrief: { select: { targetCpl: true, campaignStatus: true } } } });
+  const client = await prisma.client.findUnique({ where: { id: req.params.clientId }, select: { id: true, services: true, campaignBrief: { select: { targetCpl: true, campaignStatus: true } } } });
   if (!client || !client.services.includes(PM)) return res.status(404).json({ error: "Not a Performance Marketing client" });
-  if (b.ownerId) {
-    const e = await prisma.employee.findUnique({ where: { id: b.ownerId }, select: { employmentStatus: true } });
-    if (!e || e.employmentStatus === "LEFT") return res.status(409).json({ error: "That person wasn't found or has left the company" });
+  // ownerIds (several people) wins over the older single ownerId; [] / null = back to automatic.
+  const owners = b.ownerIds ?? (b.ownerId !== undefined ? (b.ownerId ? [b.ownerId] : []) : undefined);
+  if (owners?.length) {
+    const ok = await prisma.employee.count({ where: { id: { in: owners }, employmentStatus: { not: "LEFT" } } });
+    if (ok !== new Set(owners).size) return res.status(409).json({ error: "Someone you picked wasn't found or has left the company" });
   }
-  const before = { ownerId: client.pmOwnerId, targetCpl: client.campaignBrief?.targetCpl != null ? Number(client.campaignBrief.targetCpl) : null, campaignStatus: client.campaignBrief?.campaignStatus ?? null };
+  const before = { ownerIds: (await prisma.clientAssignment.findMany({ where: { clientId: client.id, dept: PM }, select: { employeeId: true } })).map((r) => r.employeeId), targetCpl: client.campaignBrief?.targetCpl != null ? Number(client.campaignBrief.targetCpl) : null, campaignStatus: client.campaignBrief?.campaignStatus ?? null };
   const brief: { targetCpl?: number | null; campaignStatus?: string | null } = {};
   if (b.targetCpl !== undefined) brief.targetCpl = b.targetCpl;
   if (b.campaignStatus !== undefined) brief.campaignStatus = b.campaignStatus;
+  if (owners) await setHandlers(PM, client.id, owners, req.user!.name);
   await prisma.$transaction([
-    ...(b.ownerId !== undefined ? [prisma.client.update({ where: { id: client.id }, data: { pmOwnerId: b.ownerId } })] : []),
     ...(Object.keys(brief).length ? [prisma.clientCampaignBrief.upsert({ where: { clientId: client.id }, create: { clientId: client.id, updatedBy: req.user!.name, ...brief }, update: { ...brief, updatedBy: req.user!.name } })] : []),
   ]);
   await recordAudit({ userId: req.user!.sub, action: "PM_CLIENT_SET", entityType: "Client", entityId: client.id, beforeData: before, afterData: b, ipAddress: req.ip, userAgent: req.headers["user-agent"] ?? null });
