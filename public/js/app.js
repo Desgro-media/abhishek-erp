@@ -2651,27 +2651,34 @@ function ptSwitch(v){ const w = window.__pt; const keep = v; if(!ptCollect()){ p
 function ptAddType(){ const w = window.__pt; if(!ptCollect()) return; let n = 'New type', i = 2; while(w.order.includes(n)) n = 'New type '+(i++); w.order.push(n); w.work[n] = [{name:'Brief',days:1}]; w.sel = n; ptRender(); }
 function ptRemoveType(){ const w = window.__pt; if(w.order.length<=1){ toast("Keep at least one project type"); return; } w.order = w.order.filter(k=>k!==w.sel); delete w.work[w.sel]; w.sel = w.order[0]; ptRender(); }
 function ptAddRow(){ document.getElementById('pt-rows').insertAdjacentHTML('beforeend', ptRowHTML({name:'',days:1})); }
-// "Handled by" cell: the person set by the head, or (faint) the one worked out from tasks.
+// "Handled by" cell: the people set by the head (a client can have several), or (faint) the one worked out from tasks.
 function handledByHTML(h){
+  if(Array.isArray(h)){ if(h.length>1) return `<span style="font-weight:700;font-size:12.5px;">${h.map(x=>esc(x.name)).join(', ')}</span><div class="subtext" title="Revenue for scoring is split equally between them">shared by ${h.length}</div>`; h = h[0]; }
   if(!h) return '<span class="neg" style="font-size:12px;font-weight:700;">Not assigned</span>';
   const note = !h.auto ? '' : h.from==='am' ? '<div class="subtext" title="No one is set for this client, so its account manager handles it">account manager</div>' : '<div class="subtext" title="No one is set for this client, so this is whoever has most of its tasks in the department">from tasks</div>';
   return `<span style="font-weight:700;font-size:12.5px;">${esc(h.name)}</span>${note}`;
 }
+// Tick-box list of people for "Handled by" (several allowed). None ticked = automatic.
+function handlerPickerHTML(people, current, autoText){
+  const cur = new Set((current||[]).filter(h=>!h.auto).map(h=>h.id));
+  const list = people.concat((current||[]).filter(h=>!h.auto && !people.some(p=>p.id===h.id)));
+  return `<div style="display:flex;flex-direction:column;gap:6px;max-height:240px;overflow:auto;border:1px solid var(--line);border-radius:8px;padding:8px 10px;">${list.map(p=>`<label style="display:flex;gap:8px;align-items:center;font-size:13px;cursor:pointer;"><input type="checkbox" name="handler" value="${p.id}" ${cur.has(p.id)?'checked':''}> ${esc(p.name)}</label>`).join('') || '<span class="subtext">No one in the department yet</span>'}</div>
+    <div class="subtext">Tick one or more. With nobody ticked: ${autoText}. A shared client's revenue is split equally between them for scoring.</div>`;
+}
+const pickedHandlers = form => [...form.querySelectorAll('input[name=handler]:checked')].map(i=>i.value);
 function openAssignClientHandler(d, clientId){
   const s = deptSummaries[d], c = s && s.clients.find(x=>x.id===clientId); if(!c || !s.canAssign) return;
-  const cur = c.handledBy && !c.handledBy.auto ? c.handledBy.id : "";
   showModal(`
     <div class="modal-head"><h3>Who handles ${esc(c.name)}?</h3><button class="modal-close" onclick="closeModal()"><svg class="icon" style="width:14px;height:14px"><use href="#i-x"/></svg></button></div>
     <form id="f-client-handler"><div class="modal-body">
-      <div><label class="field-label" for="ch-emp">${esc(d)}</label><select class="field-input" id="ch-emp" name="emp"><option value="">Automatic — whoever has most of its tasks</option>${s.team.map(e=>`<option value="${e.employeeId}" ${cur===e.employeeId?'selected':''}>${esc(e.name)}</option>`).join('')}</select>
-      <div class="subtext">This client counts toward that person's clients, rating and score on this page.</div></div>
+      <div><label class="field-label">${esc(d)}</label>${handlerPickerHTML(s.team.map(e=>({id:e.employeeId, name:e.name})), c.handlers || (c.handledBy?[c.handledBy]:[]), 'whoever has most of its tasks')}</div>
     </div>
     <div class="modal-foot"><div></div><div style="display:flex;gap:8px;"><button type="button" class="btn ghost" onclick="closeModal()">Cancel</button><button type="submit" class="btn primary">Save</button></div></div></form>`);
   document.getElementById("f-client-handler").addEventListener("submit", async e=>{
     e.preventDefault();
     try{
-      await apiJson(`/api/departments/${encodeURIComponent(d)}/clients/${clientId}/handler`, {method:"PUT", headers:{"Content-Type":"application/json"}, body:JSON.stringify({employeeId:new FormData(e.target).get("emp")||null})});
-      await Promise.all([loadDeptSummary(d), d===PM_DEPT?loadPmTracking():null]); closeModal(); toast("Saved"); render();
+      await apiJson(`/api/departments/${encodeURIComponent(d)}/clients/${clientId}/handler`, {method:"PUT", headers:{"Content-Type":"application/json"}, body:JSON.stringify({employeeIds:pickedHandlers(e.target)})});
+      await Promise.all([loadDeptSummary(d), d===PM_DEPT?loadPmTracking():null, d===PROD_DEPT?loadProdOverview():null]); closeModal(); toast("Saved"); render();
     }catch(err){ toast(err.message || "Couldn't save"); }
   });
 }
@@ -2685,6 +2692,7 @@ function deptPage(d){
   const showToday = s.team.some(e=>attendanceToday[e.id] || e.today);
   const headActions = `${head && isLeadershipRole(currentUser) ? `<button class="btn btn-sm ghost" onclick="setSub('workspace','plans')">Action plans</button>` : (head && currentUser.name===head ? `<button class="btn btn-sm ghost" onclick="setSub('workspace','plan')">My action plan</button>` : '')}${isLeadershipRole(currentUser)?`<button class="btn btn-sm ghost" onclick="openAssignDeptHead('${esc(d)}')">${head?'Change head':'Assign head'}</button><button class="btn btn-sm ghost" onclick="openAssignDeptTeamLeads('${esc(d)}')">Team leads</button>`:''}`;
   if(d===PM_DEPT) return pmDeptPageHTML(s, headActions);
+  if(d===PROD_DEPT) return prodDeptPageHTML(s, headActions);
   if(d==="Sales" && salesOverviewData) return salesOverviewPageHTML(headActions);
   const header = `<div class="panel" style="padding:16px 18px;display:flex;flex-wrap:wrap;gap:18px;align-items:center;justify-content:space-between;">
     <div style="display:flex;align-items:center;gap:12px;"><div class="mini-avatar" style="width:40px;height:40px;font-size:13px;">${head?initials(head):'—'}</div><div><div class="kpi-label">Department head</div><div style="font-weight:800;font-size:14px;">${head?esc(head):'Not assigned'}</div></div></div>
@@ -2715,7 +2723,7 @@ function deptPage(d){
     <div class="panel-head"><div><h3>Clients</h3><div class="sub">${s.clients.length} active client${s.clients.length===1?'':'s'} taking ${esc(d.toLowerCase())} · who handles each</div></div></div>
     <div class="table-wrap"><table class="data"><thead><tr><th>Client</th><th>Handled by</th><th>Rating · ${M}</th><th class="num">Open tasks</th><th></th></tr></thead><tbody>${s.clients.map(c=>`<tr class="row-click" ${(clientById(c.id)?`onclick="goToClient('${c.id}')"`:'')}>
       <td><div style="font-weight:700;">${esc(c.name)}</div><div class="subtext">${esc(c.accountManager||'')}</div></td>
-      <td><div style="display:flex;align-items:center;gap:6px;white-space:nowrap;"><div>${handledByHTML(c.handledBy)}</div>${s.canAssign?`<button class="btn btn-sm ghost" style="padding:2px 6px;" title="Change who handles this client" onclick="event.stopPropagation();openAssignClientHandler('${esc(d)}','${c.id}')"><svg class="icon" style="width:11px;height:11px"><use href="#i-edit"/></svg></button>`:''}</div></td>
+      <td><div style="display:flex;align-items:center;gap:6px;white-space:nowrap;"><div>${handledByHTML(c.handlers || c.handledBy)}</div>${s.canAssign?`<button class="btn btn-sm ghost" style="padding:2px 6px;" title="Change who handles this client" onclick="event.stopPropagation();openAssignClientHandler('${esc(d)}','${c.id}')"><svg class="icon" style="width:11px;height:11px"><use href="#i-edit"/></svg></button>`:''}</div></td>
       <td style="white-space:nowrap;">${c.rating!=null?`${starBarHTML(c.rating, 11)} <b class="mono">${c.rating}</b>`:'<span class="faint" style="font-size:11.5px;">not rated</span>'}</td>
       <td class="num mono">${c.openTasks||'—'}</td>
       <td class="num">${c.rating==null?`<button class="btn btn-sm ghost" onclick="event.stopPropagation();openClientFeedbackLink('${c.id}')"><svg class="icon" style="width:12px;height:12px"><use href="#i-link"/></svg>Ask</button>`:''}</td></tr>`).join('') || `<tr><td colspan="5"><div class="empty">No active clients.</div></td></tr>`}</tbody></table></div>
@@ -2795,7 +2803,8 @@ function pmDeptPageHTML(s, actions){
   const T = t.targets, dup = pmDuplicates(t.clients);
   const ratedN = t.clients.filter(c=>c.rating!=null).length;
   const people = t.scorecard;
-  const clientsOf = id => t.clients.filter(c=>c.owner && c.owner.id===id);
+  const ownedBy = (c, id) => (c.owners || (c.owner?[c.owner]:[])).some(o=>o.id===id);
+  const clientsOf = id => t.clients.filter(c=>ownedBy(c, id));
 
   // 1. Header: who, month, targets and the department score.
   const sc = t.deptScore;
@@ -2866,7 +2875,7 @@ function pmDeptPageHTML(s, actions){
   const withClients = people.filter(p=>clientsOf(p.employeeId).length);
   if(pmFilter!=='All' && !people.some(p=>p.employeeId===pmFilter)) pmFilter = 'All';
   const fName = pmFilter==='All' ? null : (people.find(p=>p.employeeId===pmFilter)||{}).name;
-  const rows = t.clients.filter(c=>pmFilter==='All' || (c.owner && c.owner.id===pmFilter))
+  const rows = t.clients.filter(c=>pmFilter==='All' || (c.owners || (c.owner?[c.owner]:[])).some(o=>o.id===pmFilter))
     .sort((a,b)=>((b.revenue?b.revenue.outstanding:0)-(a.revenue?a.revenue.outstanding:0)) || (b.spend-a.spend) || a.name.localeCompare(b.name));
   const flags = c => { const f = [];
     if(!c.owner) f.push(pill('Not assigned','neg'));
@@ -2883,7 +2892,7 @@ function pmDeptPageHTML(s, actions){
     <div class="table-wrap"><table class="data"><thead><tr><th>Client</th><th>Handled by</th>${money?'<th class="num">Collected</th><th class="num">Due</th>':''}<th class="num">Rating</th><th>Last meeting</th><th>Flags</th><th></th></tr></thead>
     <tbody>${rows.map(c=>`<tr class="row-click" ${clientById(c.id)?`onclick="goToClient('${c.id}')"`:''}>
       <td><div style="font-weight:700;">${esc(c.name)}</div>${c.spend||c.leads?`<div class="subtext">${c.spend?adMoney(c.spend, c.currency)+' spend':''}${c.spend&&c.leads?' · ':''}${c.leads?c.leads+' leads':''}</div>`:''}</td>
-      <td style="white-space:nowrap;">${handledByHTML(c.owner)}</td>
+      <td style="white-space:nowrap;">${handledByHTML(c.owners || c.owner)}</td>
       ${money?`<td class="num">${pmMoneyCell(c.revenue,'collected')}</td><td class="num">${pmMoneyCell(c.revenue,'outstanding')}</td>`:''}
       <td class="num" style="white-space:nowrap;">${pmStars(c.rating)}</td>
       <td style="white-space:nowrap;font-size:12.5px;">${pmMeetCell(c, t.month)}</td>
@@ -3005,6 +3014,289 @@ function pmPersonPageHTML(){
   return `<div class="banner" style="align-items:center;background:var(--surface-sunk);color:var(--ink);"><div style="flex:1;font-size:12.5px;">You're seeing what <b>${esc(t.scorecard[0]?t.scorecard[0].name:'')}</b> sees under My Workspace → My Score.</div></div>` + pmPersonViewHTML(t, picker);
 }
 
+/* ===================== PRODUCTION =====================
+   Department page (Departments → Production), each person's own view (My Workspace → My Score for Production members;
+   the head opens anyone's), the work log (approve / ask for a re-edit / add work) and targets. Data: /api/departments/production. */
+const PROD_DEPT = "Production";
+let prodMonth = TODAY.slice(0,7), prodData = null, prodMine = null, prodViewId = null, prodPerson = null, prodTab = 'open', prodFilter = 'All';
+async function loadProdOverview(){ prodData = await apiJson(`/api/departments/production/overview?month=${prodMonth}`); }
+async function loadProdMine(){ prodMine = await apiJson(`/api/departments/production/overview?month=${prodMonth}&mine=1`); }
+async function loadProdPerson(){ prodPerson = prodViewId ? await apiJson(`/api/departments/production/overview?month=${prodMonth}&employee=${prodViewId}`) : null; }
+function isProdMember(u){ return !!u && !u.isClient && (u.dept===PROD_DEPT || headDeptOf(u.name)===PROD_DEPT); }
+function prodReload(){ return nav.module==='workspace' && nav.sub.workspace==='production' ? loadProdMine() : Promise.all([loadProdOverview(), loadProdPerson()]); }
+function prodSetMonth(m){ prodMonth = m; prodReload().then(render).catch(err=>toast(err.message||"Couldn't load")); }
+function prodMonthSelect(){ return `<select class="field-input" style="width:auto;padding:5px 8px;font-size:12px;" aria-label="Month" onchange="prodSetMonth(this.value)">${pmMonthOptions().map(m=>`<option value="${m}" ${m===prodMonth?'selected':''}>${monthLabel(m)}</option>`).join('')}</select>`; }
+function prodOpenPerson(id){ prodViewId = id; prodPerson = null; render(); window.scrollTo(0,0); loadProdPerson().then(render).catch(err=>{ prodViewId = null; toast(err.message||"Couldn't load"); render(); }); }
+function prodClosePerson(){ prodViewId = null; prodPerson = null; render(); }
+function prodSetFilter(id){ prodFilter = prodFilter===id ? 'All' : id; render(); }
+const prodColor = p => p>=100 ? 'var(--pos)' : p>=50 ? 'var(--ink)' : 'var(--neg)';
+const prodBar = p => `<div class="bar-track" style="height:10px;"><div class="bar-fill" style="width:${Math.min(100,Math.max(0,p))}%;background:${prodColor(p)};"></div></div>`;
+const prodParts = p => (p.parts||[]).map(x=>({label:`${x.label} · ${x.w}%`, v:x.v, off:x.v==null, mark:x.v==null?'—':Math.round(x.v*100)+'%', detail:x.detail}));
+const PROD_KIND = {SHOOT:'Shoot', EDIT:'Edit'};
+const prodKindPill = k => k ? `<span class="pill ${k==='SHOOT'?'blue':'warn'}" style="font-size:10.5px;">${PROD_KIND[k]||k}</span>` : `<span class="pill neutral" style="font-size:10.5px;">Card</span>`;
+
+// Work waiting for approval: approve, or send back with a note.
+function prodApprovalsHTML(list, title){
+  if(!list || !list.length) return '';
+  return `<div class="panel"><div class="panel-head"><div><h3>${title||'Waiting for approval'} · ${list.length}</h3><div class="sub">Approved work counts toward the person's video target.</div></div></div>
+    <div class="table-wrap"><table class="data"><thead><tr><th>Work</th><th>Client</th><th>By</th><th>Done</th><th class="num">Videos</th><th></th></tr></thead><tbody>
+    ${list.map(w=>`<tr><td>${prodKindPill(w.kind)} <b style="font-size:12.5px;">${esc(w.title)}</b>${w.added?'<div class="subtext">added by hand</div>':''}${w.redos?`<div class="subtext">resubmitted after ${w.redos} re-edit${w.redos===1?'':'s'}</div>`:''}${w.link?`<div class="subtext"><a href="${esc(w.link)}" target="_blank" rel="noopener">Open link</a></div>`:''}</td>
+      <td>${esc(w.client)}</td><td>${esc(w.person)}</td>
+      <td style="white-space:nowrap;">${fmtDateShort(w.done)}${w.due&&w.done>w.due?` <span class="neg" style="font-size:11px;font-weight:700;">late</span>`:''}</td>
+      <td class="num mono">${w.videos}</td>
+      <td class="num" style="white-space:nowrap;"><button class="btn btn-sm ghost" onclick="prodRedo('${w.id}')">Re-edit</button> <button class="btn btn-sm primary" onclick="prodApprove('${w.id}')">Approve</button></td></tr>`).join('')}
+    </tbody></table></div></div>`;
+}
+async function prodApprove(id){
+  try{ await apiJson(`/api/departments/production/work/${id}`, {method:'PUT', headers:{'Content-Type':'application/json'}, body:JSON.stringify({action:'approve'})}); await prodReload(); toast('Approved'); render(); }
+  catch(err){ toast(err.message||"Couldn't approve"); }
+}
+function prodRedo(id){
+  showModal(`<div class="modal-head"><h3>Ask for a re-edit</h3><button class="modal-close" onclick="closeModal()"><svg class="icon" style="width:14px;height:14px"><use href="#i-x"/></svg></button></div>
+    <form id="f-prod-redo"><div class="modal-body"><div><label class="field-label" for="pr-note">What needs changing?</label><textarea class="field-input" id="pr-note" name="note" rows="3" maxlength="500" required placeholder="e.g. Client asked for a shorter intro"></textarea>
+    <div class="subtext">It goes back to their task list. Re-edits count against "approved first time".</div></div></div>
+    <div class="modal-foot"><div></div><div style="display:flex;gap:8px;"><button type="button" class="btn ghost" onclick="closeModal()">Cancel</button><button type="submit" class="btn primary">Send back</button></div></div></form>`);
+  document.getElementById('f-prod-redo').addEventListener('submit', async e=>{
+    e.preventDefault();
+    try{ await apiJson(`/api/departments/production/work/${id}`, {method:'PUT', headers:{'Content-Type':'application/json'}, body:JSON.stringify({action:'redo', note:new FormData(e.target).get('note')})}); await prodReload(); closeModal(); toast('Sent back for a re-edit'); render(); }
+    catch(err){ toast(err.message||"Couldn't send it back"); }
+  });
+}
+
+function prodDeptPageHTML(s, actions){
+  if(prodViewId) return prodPersonPageHTML();
+  const t = prodData;
+  if(!t) return `<div class="empty">Loading Production…</div>`;
+  const money = t.canSeeMoney, T = t.targets, D = t.dept, P = monthLabel(prevMonth(t.month)).split(' ')[0], M = monthLabel(t.month).split(' ')[0];
+  const by = r => t.people.filter(p=>p.role===r);
+  const smm = by('SMM'), ed = by('Editor'), vg = by('Videographer'), wr = by('Writer'), other = by('Other');
+  const n = (k, one, many) => k ? `${k} ${k===1?one:many}` : '';
+  const sc = D.score;
+  const parts = sc ? sc.parts.map(p=>({label:p.label, v:p.v, off:p.v==null, mark:p.v==null?'n/a':Math.round(p.v*p.w)+'/'+p.w, detail:p.detail})) : [];
+  const pct = money && D.target ? Math.round(100*D.collected/D.target) : null;
+  const header = `<div class="panel" style="padding:18px;">
+    <div style="display:flex;flex-wrap:wrap;gap:12px;align-items:center;justify-content:space-between;">
+      <div><h2 style="margin:0;font-size:20px;">${esc(PROD_DEPT)}</h2><div class="subtext">Head: ${s.head?esc(s.head):'not assigned'} · ${[n(smm.length,'SMM','SMMs'), n(ed.length,'editor','editors'), n(vg.length,'videographer','videographers'), n(wr.length,'writer','writers')].filter(Boolean).join(' · ')} · ${D.clients} client${D.clients===1?'':'s'}</div></div>
+      <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;">${prodMonthSelect()}${t.canManage?`<button class="btn btn-sm primary" onclick="prodOpenTargets()">Set targets</button>`:''}${actions}</div>
+    </div>
+    <div class="subtext" style="margin-top:8px;">Targets: ${money?shortInr(T.revenue)+' revenue · ':''}+${T.growth}% clients · ${T.editor} videos per editor · ${T.videographer} videos per videographer</div>
+    ${money?`<div style="margin-top:14px;"><div style="display:flex;align-items:baseline;justify-content:space-between;gap:10px;flex-wrap:wrap;"><div><span class="subtext">Revenue collected</span><div class="mono" style="font-size:26px;font-weight:800;">${inr(D.collected)} <span class="subtext" style="font-size:13px;font-weight:400;">of ${inr(D.target)}</span></div></div>${pct!=null?`<div class="mono" style="font-size:22px;font-weight:800;color:${prodColor(pct)};">${pct}%</div>`:''}</div>
+      ${pct!=null?prodBar(pct):''}<div style="display:flex;justify-content:space-between;font-size:11.5px;color:var(--ink-soft);margin-top:5px;"><span>${D.edited} videos edited · ${D.shot} shot</span><span>${D.target>D.collected?inr(D.target-D.collected)+' to go':'Target reached'}</span></div></div>`
+      :`<div class="subtext" style="margin-top:10px;">${D.edited} videos edited · ${D.shot} shot in ${M}</div>`}
+    ${sc?pmScoreHeadHTML(sc.score, D.prevScore, P, parts):''}
+  </div>`;
+
+  const scoreCell = p => `<div style="text-align:right;"><b class="mono" style="display:block;font-size:20px;">${p.score??'—'}</b><span style="font-size:10.5px;color:var(--ink-faint);">${p.prevScore!=null?`${P} ${p.prevScore}`:'score'}</span></div>`;
+  const row = (p, body) => `<div class="row-click" onclick="prodOpenPerson('${p.employeeId}')" style="display:grid;grid-template-columns:minmax(150px,200px) 1fr 70px;gap:14px;align-items:center;padding:12px 0;border-bottom:1px solid var(--line);cursor:pointer;">
+    <div><b style="display:block;font-size:13.5px;">${esc(p.name)}</b><span style="font-size:11.5px;color:var(--ink-faint);">${esc(p.title||p.role)}${p.roleSetByHand?' · role set by hand':''}</span></div><div>${body}</div>${scoreCell(p)}</div>`;
+  const smmRow = p => { const tg = p.target||0, pc = money && tg ? Math.round(100*p.collected/tg) : null, g = p.prevClients!=null ? p.clients-p.prevClients : null;
+    return row(p, `${pc!=null?prodBar(pc):''}<div style="display:flex;justify-content:space-between;gap:8px;flex-wrap:wrap;font-size:11.5px;color:var(--ink-soft);margin-top:5px;"><span>${money?`<b>${shortInr(p.collected)}</b> of ${tg?shortInr(tg):'no target'} · `:''}${p.clients} client${p.clients===1?'':'s'}${p.rating!=null?` · ${p.rating.toFixed(1)}★`:''}</span><span>${g==null?'':`${g>=0?'+':''}${g} clients vs ${P}`}</span></div>`); };
+  const makerRow = p => { const tg = p.target||0, pc = tg ? Math.round(100*p.done/tg) : 0;
+    return row(p, `${prodBar(pc)}<div style="display:flex;justify-content:space-between;gap:8px;flex-wrap:wrap;font-size:11.5px;color:var(--ink-soft);margin-top:5px;"><span>${p.shot&&p.edited?`${p.shot} shot + ${p.edited} edited = `:''}<b>${p.done}</b> of ${tg} videos${p.pending?` · ${p.pending} waiting`:''}</span><span>${p.onTime==null?'':p.onTime+'% on time'}${p.edited||p.reedits?` · ${p.reedits} re-edit${p.reedits===1?'':'s'}`:''}</span></div>`); };
+  const grp = (label, list, fn) => list.length ? `<div class="kpi-label" style="margin:16px 0 2px;">${label}</div>${[...list].sort((a,b)=>(b.score??-1)-(a.score??-1)).map(fn).join('')}` : '';
+  const team = `<div class="panel"><div class="panel-head"><div><h3>Team vs target</h3><div class="sub">Click a person to open their view. Score on the right, ${P} underneath.</div></div></div><div class="panel-body" style="padding-top:0;">
+    ${grp('SMMs · revenue collected', smm, smmRow)}${grp('Editors · videos edited', ed, makerRow)}${grp('Videographers · videos shot + edited', vg, makerRow)}
+    ${wr.length?`<div class="kpi-label" style="margin:16px 0 2px;">Content writers</div>${wr.map(p=>`<div style="padding:10px 0;border-bottom:1px solid var(--line);font-size:13px;"><b>${esc(p.name)}</b> <span class="subtext">· paid per script, not scored</span></div>`).join('')}`:''}
+    ${other.length?`<div class="kpi-label" style="margin:16px 0 2px;">No role yet</div>${other.map(p=>`<div style="padding:10px 0;border-bottom:1px solid var(--line);font-size:13px;"><b>${esc(p.name)}</b> <span class="subtext">· ${esc(p.title)} — ${t.canManage?'set their role under Set targets':'the head sets their role'} to score them</span></div>`).join('')}`:''}
+    <div class="kpi-label" style="margin:18px 0 6px;">How scores work</div>
+    <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:10px;">
+      ${[['SMM','Revenue vs target 50% · Client satisfaction 30% · Client growth 20%'],['Editor','Videos vs target 50% · On time 30% · Approved without re-edit 20%'],['Videographer','Videos shot + edited vs target 60% · On time 40%'],['Department','Revenue vs target 50% · Client satisfaction 30% · Client growth 20%']].map(([a,b])=>`<div style="background:var(--surface-sunk);border-radius:10px;padding:10px 12px;font-size:12px;color:var(--ink-soft);"><b style="display:block;color:var(--ink);font-size:12.5px;">${a}</b>${b}</div>`).join('')}
+    </div>
+    <div class="subtext" style="margin-top:8px;">Videos count once the client's SMM approves them. Shoots and edits both count toward a person's video target, whatever their role. Targets are paced through the month in progress. A client shared by several SMMs splits its revenue equally. Each part is capped at 100%; a part with nothing to measure is left out and the rest scaled up.</div>
+  </div></div>`;
+
+  const sum = deptSummaries[PROD_DEPT], canAssign = sum && sum.canAssign;
+  const handlersOf = c => { const x = sum && sum.clients.find(y=>y.id===c.id); return x ? (x.handlers||x.handledBy) : c.handlers; };
+  const rows = t.clients.filter(c=>prodFilter==='All' || (c.handlers||[]).some(h=>h.id===prodFilter)).sort((a,b)=>(b.collected||0)-(a.collected||0) || a.name.localeCompare(b.name));
+  const chips = `<div style="display:flex;gap:6px;flex-wrap:wrap;">${[{employeeId:'All', name:'All'}].concat(smm).map(p=>`<button class="btn btn-sm ${prodFilter===p.employeeId?'primary':'ghost'}" onclick="prodSetFilter('${p.employeeId}')">${esc(p.name.split(' ')[0])}</button>`).join('')}</div>`;
+  const clientsHTML = `<div class="panel"><div class="panel-head" style="flex-wrap:wrap;gap:10px;"><div><h3>Clients</h3><div class="sub">Every active Production client, including those with no payment this month.</div></div>${smm.length?chips:''}</div>
+    <div class="table-wrap"><table class="data"><thead><tr><th>Client</th><th>Handled by</th><th class="num">Rating</th><th class="num">Edited</th><th class="num">Shot</th>${money?'<th class="num">Collected</th>':''}</tr></thead><tbody>
+    ${rows.map(c=>`<tr class="row-click" ${clientById(c.id)?`onclick="goToClient('${c.id}')"`:''}><td style="font-weight:700;">${esc(c.name)}</td>
+      <td><div style="display:flex;align-items:center;gap:6px;white-space:nowrap;"><div>${handledByHTML(handlersOf(c))}</div>${canAssign?`<button class="btn btn-sm ghost" style="padding:2px 6px;" title="Change who handles this client" onclick="event.stopPropagation();openAssignClientHandler('${esc(PROD_DEPT)}','${c.id}')"><svg class="icon" style="width:11px;height:11px"><use href="#i-edit"/></svg></button>`:''}</div></td>
+      <td class="num">${c.rating!=null?c.rating+' ★':'<span class="faint">—</span>'}</td><td class="num mono">${c.edited||'<span class="faint">—</span>'}</td><td class="num mono">${c.shot||'<span class="faint">—</span>'}</td>
+      ${money?`<td class="num">${c.collected?`<b class="mono">${inr(c.collected)}</b>`:pill('No payment this month','warn')}</td>`:''}</tr>`).join('') || `<tr><td colspan="6"><div class="empty">No clients.</div></td></tr>`}</tbody>
+    ${rows.length?`<tfoot><tr style="font-weight:700;background:var(--surface-sunk);"><td>${rows.length} client${rows.length===1?'':'s'}</td><td></td><td></td><td class="num mono">${rows.reduce((a,c)=>a+c.edited,0)}</td><td class="num mono">${rows.reduce((a,c)=>a+c.shot,0)}</td>${money?`<td class="num mono">${inr(rows.reduce((a,c)=>a+(c.collected||0),0))}</td>`:''}</tr></tfoot>`:''}
+    </table></div></div>`;
+  return header + prodApprovalsHTML(t.approvals) + team + clientsHTML;
+}
+
+// One person's view: what they see under My Workspace → My Score.
+function prodPersonViewHTML(t, top){
+  const p = t.person;
+  if(!p) return `<div class="panel" style="padding:14px 18px;display:flex;gap:8px;align-items:center;flex-wrap:wrap;">${top||''}${prodMonthSelect()}</div><div class="empty">Nothing in Production for ${monthLabel(t.month)} yet.</div>`;
+  const M = monthLabel(t.month).split(' ')[0], cur = t.month===TODAY.slice(0,7), Pm = monthLabel(prevMonth(t.month)).split(' ')[0];
+  const smm = p.role==='SMM', maker = p.role==='Editor' || p.role==='Videographer', you = t.mine;
+  const hist = t.history || [];
+  const header = `<div class="panel" style="padding:18px;">
+    <div style="display:flex;flex-wrap:wrap;gap:12px;align-items:center;justify-content:space-between;">
+      <div><h2 style="margin:0;font-size:20px;">${esc(p.name)}</h2><div class="subtext">${esc(p.title||p.role)} · ${esc(PROD_DEPT)} · ${monthLabel(t.month)}</div></div>
+      <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;">${top||''}${prodMonthSelect()}</div>
+    </div>
+    ${smm||maker?pmScoreHeadHTML(p.score, p.prevScore, Pm, prodParts(p)):`<div class="subtext" style="margin-top:10px;">${p.role==='Writer'?'Freelance, paid per script: no target or score.':'No Production role set yet, so there is no score. The head sets it under Set targets.'}</div>`}
+  </div>`;
+
+  // Target
+  let target = '';
+  const tile = (l, v, d) => `<div class="kpi-card"><div class="kpi-label">${l}</div><div class="kpi-value mono">${v}</div><div class="kpi-sub">${d}</div></div>`;
+  let tiles = '';
+  if(smm && t.canSeeMoney){
+    const tg = p.target||0, pc = tg ? Math.round(100*p.collected/tg) : null, left = Math.max(0, tg-p.collected);
+    target = `<div class="panel"><div class="panel-head"><div><h3>${you?'My revenue target':'Revenue target'} · ${M}</h3><div class="sub">${p.targetSetByHand?'Set by the head':'Equal share of the department target'}${cur?' · month in progress':' · month closed'}</div></div></div><div class="panel-body">
+      <div style="display:flex;align-items:baseline;gap:8px;flex-wrap:wrap;"><b class="mono" style="font-size:26px;">${inr(p.collected)}</b><span class="subtext">collected of ${inr(tg)}</span>${pc!=null?`<span class="mono" style="margin-left:auto;font-size:22px;font-weight:800;color:${prodColor(pc)};">${pc}%</span>`:''}</div>
+      ${pc!=null?`<div style="margin-top:10px;">${prodBar(pc)}</div>`:''}
+      <div style="font-size:12.5px;margin-top:10px;background:var(--surface-sunk);border-radius:8px;padding:10px 12px;">${!tg?'No revenue target set.':left?`<b>${inr(left)}</b> short of target.${p.outstanding?` ${inr(p.outstanding)} is already due from ${you?'your':'their'} clients.`:''}`:`Target reached — <b>${inr(p.collected-tg)}</b> above it.`}</div></div></div>`;
+  }
+  if(smm) tiles = `<div class="kpi-grid">${t.canSeeMoney?tile('Collected', shortInr(p.collected), p.outstanding?shortInr(p.outstanding)+' due':'&nbsp;'):''}${tile('Clients', p.clients, p.prevClients!=null?`${p.prevClients} in ${Pm}`:'&nbsp;')}${tile('Satisfaction', p.rating==null?'—':p.rating.toFixed(1)+' ★', `${p.rated} of ${p.clients} rated`)}</div>`;
+  if(maker){
+    const tg = p.target||0, pc = tg ? Math.round(100*p.done/tg) : 0, left = Math.max(0, tg-p.done);
+    target = `<div class="panel"><div class="panel-head"><div><h3>${you?'My video target':'Video target'} · ${M}</h3><div class="sub">${p.targetSetByHand?'Set by the head':'Role default'}${cur?' · month in progress':' · month closed'}</div></div></div><div class="panel-body">
+      <div style="display:flex;align-items:baseline;gap:8px;flex-wrap:wrap;"><b class="mono" style="font-size:26px;">${p.done}</b><span class="subtext">${p.shot&&p.edited?`videos (${p.shot} shot + ${p.edited} edited)`:'videos '+(p.role==='Editor'?'edited':'shot')} of ${tg}</span><span class="mono" style="margin-left:auto;font-size:22px;font-weight:800;color:${prodColor(pc)};">${pc}%</span></div>
+      <div style="margin-top:10px;">${prodBar(pc)}</div>
+      <div style="font-size:12.5px;margin-top:10px;background:var(--surface-sunk);border-radius:8px;padding:10px 12px;">${left?`<b>${left} video${left===1?'':'s'}</b> short of target.`:`Target reached — ${p.done-tg} extra.`}${p.pending?` <b>${p.pending}</b> more waiting for approval.`:''}</div></div></div>`;
+    tiles = `<div class="kpi-grid">${p.shot&&p.edited?tile('Shot', p.shot, '&nbsp;')+tile('Edited', p.edited, '&nbsp;'):tile('Videos '+(p.role==='Editor'?'edited':'shot'), p.done, 'approved')}${tile('On time', p.onTime==null?'—':p.onTime+'%', 'of work with a due date')}${p.edited||p.reedits?tile('Re-edits', p.reedits, 'asked for this month'):''}</div>`;
+  }
+
+  // Tasks: Production cards assigned to them plus their submitted work.
+  let tasks = '';
+  if(maker || (t.tasks||[]).length || (t.work||[]).length){
+    const open = (t.tasks||[]), waiting = (t.work||[]).filter(w=>w.status==='SUBMITTED'), approved = (t.work||[]).filter(w=>w.status==='APPROVED');
+    const tabs = [['open','To do',open.length],['sub','Waiting for approval',waiting.length],['ok','Approved',approved.length]];
+    const tab = prodTab;
+    const act = c => !you ? '' : c.status==='TODO' ? `<button class="btn btn-sm ghost" onclick="prodTaskStatus('${c.id}','IN_PROGRESS')">Start</button>` : `<button class="btn btn-sm primary" onclick="prodTaskStatus('${c.id}','DONE')">${c.redo?'Resubmit':'Submit'}</button>`;
+    const st = c => c.redo ? pill('Re-edit asked','neg') : c.status==='TODO' ? pill('To do','neutral') : c.status==='REVIEW' ? pill('In review','warn') : pill('In progress','blue');
+    const workNote = w => (t.work||[]).find(x=>x.taskId===w.id && x.status==='REDO');
+    const list = tab==='open'
+      ? open.map(c=>{ const late = c.due<TODAY; const rn = workNote(c); return `<div style="display:grid;grid-template-columns:auto 1fr auto auto;gap:12px;align-items:center;padding:11px 0;border-bottom:1px solid var(--line);">
+          ${prodKindPill(c.kind)}<div><b style="display:block;font-size:13px;">${esc(c.title)}</b><span style="font-size:11.5px;color:var(--ink-faint);">${esc(c.client)} · ${esc(c.stage||'')} · due <span style="${late?'color:var(--neg);font-weight:700;':''}">${fmtDateShort(c.due)}${late?' · late':''}</span>${rn&&rn.note?` · <span style="color:var(--neg);">${esc(rn.note)}</span>`:''}${!c.kind?' · <span title="Only shoot (Production) and Edit columns count toward the video target">not counted</span>':''}</span></div>${st(c)}<span>${act(c)}</span></div>`; }).join('')
+      : (tab==='sub'?waiting:approved).map(w=>`<div style="display:grid;grid-template-columns:auto 1fr auto auto;gap:12px;align-items:center;padding:11px 0;border-bottom:1px solid var(--line);">
+          ${prodKindPill(w.kind)}<div><b style="display:block;font-size:13px;">${esc(w.title)}${w.videos>1?` ×${w.videos}`:''}</b><span style="font-size:11.5px;color:var(--ink-faint);">${esc(w.client)} · done ${fmtDateShort(w.done)}${w.added?' · added by hand':''}${w.reviewedBy&&w.status==='APPROVED'?' · approved by '+esc(w.reviewedBy):''}</span></div>
+          ${w.status==='APPROVED'?pill('Approved','pos'):pill('Waiting','warn')}<span>${you&&w.status==='SUBMITTED'&&w.added?`<button class="btn btn-sm ghost" title="Remove" onclick="prodDeleteWork('${w.id}')">Remove</button>`:''}</span></div>`).join('');
+    tasks = `<div class="panel"><div class="panel-head" style="flex-wrap:wrap;gap:10px;"><div><h3>${you?'My tasks':'Tasks'}</h3><div class="sub">Production cards assigned ${you?'to you':'to them'}. Submit when done — it counts toward the target once the client's SMM approves it.</div></div>${you&&maker?`<button class="btn btn-sm primary" onclick="prodAddWork()">+ Add work</button>`:''}</div>
+      <div style="display:flex;gap:6px;flex-wrap:wrap;padding:0 18px;">${tabs.map(([k,l,c])=>`<button class="btn btn-sm ${tab===k?'primary':'ghost'}" onclick="prodTab='${k}';render()">${l} · ${c}</button>`).join('')}</div>
+      <div class="panel-body" style="padding-top:4px;">${list || `<div class="empty">${tab==='open'?'Nothing to do — all caught up.':tab==='sub'?'Nothing waiting for approval.':'Approved work this month shows here.'}</div>`}</div></div>`;
+  }
+
+  // To do, most important first.
+  const todo = [];
+  if(smm){
+    const tg = p.target||0, left = Math.max(0, tg-p.collected), cs = t.clients||[];
+    if(t.canSeeMoney && left) todo.push(['', `Close the ${shortInr(left)} gap`, p.outstanding?`${shortInr(p.outstanding)} is already due — collect it, then pitch an upgrade to your best-rated clients.`:'Pitch an upgrade to your best-rated clients.']);
+    const unpaid = t.canSeeMoney ? cs.filter(c=>!c.collected) : []; if(unpaid.length && cur) todo.push(['', `${unpaid.length} client${unpaid.length>1?'s':''} with no payment this month`, unpaid.map(c=>c.name).join(', ')+' — check if an invoice is due.']);
+    const unr = cs.filter(c=>c.rating==null); if(unr.length) todo.push(['', `Get ${unr.length} client rating${unr.length>1?'s':''}`, `Satisfaction is 30% of the score. ${unr.map(c=>c.name).join(', ')}`]);
+    const low = cs.filter(c=>c.rating!=null && c.rating<4); if(low.length) todo.push(['amb', 'Lift low ratings', low.map(c=>`${c.name} (${c.rating}★)`).join(' · ')+' — book a review call.']);
+    if(p.prevClients!=null && (p.clients-p.prevClients)/Math.max(1,p.prevClients)*100 < (t.growth||10)) todo.push(['amb', 'Add a client', `+${t.growth||10}% clients vs ${Pm} earns full growth points.`]);
+    if((t.approvals||[]).length) todo.push(['', `Approve ${t.approvals.length} piece${t.approvals.length>1?'s':''} of work`, 'Editors and videographers are waiting — it counts toward their target.']);
+  }
+  if(maker){
+    const late = (t.tasks||[]).filter(c=>c.due<TODAY).length, left = Math.max(0, (p.target||0)-p.done), redo = (t.tasks||[]).filter(c=>c.redo).length;
+    if(redo) todo.push(['', `${redo} re-edit${redo>1?'s':''} asked`, 'Resubmit these first.']);
+    if(late) todo.push(['', `${late} task${late>1?'s':''} past due`, 'Finish or flag these — they pull down the on-time score.']);
+    if(left) todo.push(['', `${left} more video${left>1?'s':''} to hit ${p.target}`, `Videos are ${p.role==='Editor'?50:60}% of the score.`]);
+    if(p.onTime!=null && p.onTime<90) todo.push(['amb', `On time: ${p.onTime}% → aim for 90%+`, 'Flag delays to the SMM before the deadline, not after.']);
+    if(p.edited && p.reedits/p.edited>0.1) todo.push(['amb', `${p.reedits} re-edits this month`, "Check the brief and the SMM's notes before you start each edit."]);
+  }
+  if((smm||maker) && !todo.length) todo.push(['ok', 'All on track', 'Keep going.']);
+  if(!cur && (smm||maker)){ todo.length = 0; todo.push(['ok', `${monthLabel(t.month)} is closed`, `Final score ${p.score??'—'}.`]); }
+  const todoHTML = todo.length ? `<div class="panel"><div class="panel-head"><div><h3>To do</h3><div class="sub">What moves ${you?'your':'the'} score, most important first.</div></div></div>
+    <div class="panel-body" style="padding-top:4px;">${todo.map(([k,b,x],i)=>`<div style="display:flex;gap:12px;align-items:flex-start;padding:10px 0;${i<todo.length-1?'border-bottom:1px solid var(--line);':''}">
+      <div style="flex:none;width:26px;height:26px;border-radius:50%;display:grid;place-items:center;font-size:12px;font-weight:800;background:var(--${k==='ok'?'pos':k?'warn':'neg'}-soft);color:var(--${k==='ok'?'pos':k?'warn':'neg'});">${k==='ok'?'✓':i+1}</div>
+      <div><b style="display:block;font-size:13px;">${esc(b)}</b><span style="font-size:12px;color:var(--ink-soft);">${esc(x)}</span></div></div>`).join('')}</div></div>` : '';
+
+  // Clients
+  const cs = [...(t.clients||[])];
+  let clientsHTML = '';
+  if(smm){
+    cs.sort((a,b)=>(b.collected||0)-(a.collected||0));
+    clientsHTML = `<div class="panel"><div class="panel-head"><div><h3>${you?'My clients':'Clients'}</h3><div class="sub">Every client ${you?'you handle':'they handle'}, including those who haven't paid this month.</div></div></div>
+      <div class="table-wrap"><table class="data"><thead><tr><th>Client</th><th>Shared with</th><th class="num">Rating</th>${t.canSeeMoney?'<th class="num">Collected</th>':''}<th></th></tr></thead><tbody>
+      ${cs.map(c=>{ const others = (c.handlers||[]).filter(h=>h.id!==p.employeeId); return `<tr class="row-click" ${clientById(c.id)?`onclick="goToClient('${c.id}')"`:''}><td style="font-weight:700;">${esc(c.name)}</td><td style="font-size:12px;">${others.length?others.map(h=>esc(h.name)).join(', ')+' <span class="faint">(revenue split)</span>':'<span class="faint">—</span>'}</td>
+        <td class="num">${c.rating!=null?c.rating+' ★':pill('Ask for rating','warn')}</td>${t.canSeeMoney?`<td class="num">${c.collected?`<b class="mono">${inr(c.collected)}</b>`:pill('No payment this month','warn')}</td>`:''}
+        <td class="num">${c.rating==null&&cur&&you?`<button class="btn btn-sm ghost" title="Send the client a link to rate us" onclick="event.stopPropagation();openClientFeedbackLink('${c.id}')"><svg class="icon" style="width:12px;height:12px"><use href="#i-link"/></svg>Ask</button>`:''}</td></tr>`; }).join('') || `<tr><td colspan="5"><div class="empty">No clients assigned.</div></td></tr>`}</tbody></table></div></div>`;
+  } else if(maker){
+    const key = p.role==='Editor' ? 'edited' : 'shot';
+    cs.sort((a,b)=>b[key]-a[key]);
+    clientsHTML = `<div class="panel"><div class="panel-head"><div><h3>Team workload by client</h3><div class="sub">Approved videos for each client this month by the whole team. ${you?'Your':'Their'} own count is in the target above.</div></div></div>
+      <div class="table-wrap"><table class="data"><thead><tr><th>Client</th><th>SMM</th><th class="num">Edited</th><th class="num">Shot</th></tr></thead><tbody>
+      ${cs.map(c=>`<tr><td>${esc(c.name)}</td><td>${(c.handlers||[]).map(h=>esc(h.name.split(' ')[0])).join(', ')||'<span class="faint">—</span>'}</td><td class="num mono">${c.edited}</td><td class="num mono">${c.shot}</td></tr>`).join('') || `<tr><td colspan="4"><div class="empty">No approved videos yet this month.</div></td></tr>`}</tbody></table></div></div>`;
+  }
+
+  const mx = Math.max(1, ...hist.map(h=>h.score||0));
+  const history = smm||maker ? `<div class="panel"><div class="panel-head"><div><h3>${you?'My score':'Score'} over time</h3></div></div>
+    <div class="panel-body" style="display:flex;gap:16px;align-items:flex-end;height:130px;">${hist.map((h,i)=>`<div style="flex:1;max-width:90px;text-align:center;font-size:11.5px;color:var(--ink-soft);">
+      <i style="display:block;margin:0 auto 6px;width:60%;border-radius:6px 6px 0 0;height:${h.score==null?2:Math.max(4,Math.round(h.score/mx*70))}px;background:${i===hist.length-1?'var(--neg)':'var(--line)'};"></i>${monthLabel(h.month).slice(0,3)}<br><b class="mono" style="color:var(--ink);">${h.score??'—'}</b></div>`).join('')}</div></div>` : '';
+
+  return header + target + tiles + (smm ? prodApprovalsHTML(t.approvals, 'Waiting for your approval') : '') + tasks + todoHTML + clientsHTML + history;
+}
+async function prodTaskStatus(id, status){
+  try{ await apiJson(`/api/crm/tasks/${id}`, {method:'PATCH', headers:{'Content-Type':'application/json'}, body:JSON.stringify({status})}); await Promise.all([prodReload(), loadTasks().catch(()=>{})]); toast(status==='DONE'?'Submitted for approval':'Started'); if(status==='DONE') prodTab='sub'; render(); }
+  catch(err){ toast(err.message||"Couldn't update the task"); }
+}
+async function prodDeleteWork(id){
+  if(!confirm('Remove this work? It is no longer waiting for approval.')) return;
+  try{ await apiJson(`/api/departments/production/work/${id}`, {method:'DELETE'}); await prodReload(); toast('Removed'); render(); }
+  catch(err){ toast(err.message||"Couldn't remove it"); }
+}
+function prodAddWork(){
+  const t = prodMine, p = t && t.person; if(!p) return;
+  const prodClients = liveClients().filter(c=>(c.services||[]).includes(PROD_DEPT)).sort((a,b)=>a.name.localeCompare(b.name));
+  showModal(`<div class="modal-head"><h3>Add work</h3><button class="modal-close" onclick="closeModal()"><svg class="icon" style="width:14px;height:14px"><use href="#i-x"/></svg></button></div>
+    <form id="f-prod-work"><div class="modal-body">
+      <div class="subtext">For work you did that isn't on a card. It goes to the client's SMM for approval.</div>
+      <div><label class="field-label">Type</label><div style="display:flex;gap:14px;font-size:13px;"><label><input type="radio" name="kind" value="SHOOT" ${p.role==='Videographer'?'checked':''}> Shoot</label><label><input type="radio" name="kind" value="EDIT" ${p.role!=='Videographer'?'checked':''}> Edit</label></div></div>
+      <div><label class="field-label" for="pw-client">Client</label><select class="field-input" id="pw-client" name="client" required><option value="">Choose client…</option>${prodClients.map(c=>`<option value="${c.id}">${esc(c.name)}</option>`).join('')}</select></div>
+      <div><label class="field-label" for="pw-title">What was it?</label><input class="field-input" id="pw-title" name="title" maxlength="200" required placeholder="e.g. R14 – Founder story reel"></div>
+      <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;"><div><label class="field-label" for="pw-date">Date done</label><input class="field-input" id="pw-date" name="date" type="date" max="${TODAY}" value="${TODAY}" required></div>
+        <div><label class="field-label" for="pw-n">Videos</label><input class="field-input" id="pw-n" name="videos" type="number" min="1" max="20" value="1"></div></div>
+      <div><label class="field-label" for="pw-link">Drive link (optional)</label><input class="field-input" id="pw-link" name="link" placeholder="https://"></div>
+    </div>
+    <div class="modal-foot"><div></div><div style="display:flex;gap:8px;"><button type="button" class="btn ghost" onclick="closeModal()">Cancel</button><button type="submit" class="btn primary">Submit for approval</button></div></div></form>`);
+  document.getElementById('f-prod-work').addEventListener('submit', async e=>{
+    e.preventDefault();
+    const f = new FormData(e.target);
+    try{
+      await apiJson('/api/departments/production/work', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({clientId:f.get('client'), kind:f.get('kind'), title:String(f.get('title')||'').trim(), date:f.get('date'), videos:Math.max(1, Math.min(20, Number(f.get('videos'))||1)), link:String(f.get('link')||'').trim()||null})});
+      await prodReload(); closeModal(); prodTab='sub'; toast('Submitted for approval'); render();
+    }catch(err){ toast(err.message||"Couldn't add it"); }
+  });
+}
+function prodPersonPageHTML(){
+  const t = prodPerson, people = prodData ? prodData.people.filter(p=>p.role!=='Other') : [];
+  const picker = `<button class="btn btn-sm ghost" onclick="prodClosePerson()">← Department</button>${people.length?`<select class="field-input" style="width:auto;padding:5px 8px;font-size:12px;" aria-label="Person" onchange="prodOpenPerson(this.value)">${people.map(p=>`<option value="${p.employeeId}" ${p.employeeId===prodViewId?'selected':''}>${esc(p.name)}</option>`).join('')}</select>`:''}`;
+  if(!t) return `<div class="panel" style="padding:14px 18px;display:flex;gap:8px;">${picker}</div><div class="empty">Loading…</div>`;
+  return `<div class="banner" style="align-items:center;background:var(--surface-sunk);color:var(--ink);"><div style="flex:1;font-size:12.5px;">You're seeing what <b>${esc(t.person?t.person.name:'')}</b> sees under My Workspace → My Score.</div></div>` + prodPersonViewHTML(t, picker);
+}
+function workspaceMyProduction(){
+  if(!prodMine) return `<div class="empty">Loading your score…</div>`;
+  return prodPersonViewHTML(prodMine);
+}
+
+// Set targets (the head or leadership): revenue, growth, videos per role, and per-person targets and roles.
+function prodOpenTargets(){
+  const t = prodData; if(!t || !t.canManage) return;
+  const T = t.targets, people = t.people;
+  const roleOpts = p => `<select class="field-input" data-role="${p.employeeId}" style="padding:6px 8px;font-size:12.5px;"><option value="">From title (${esc(p.title)})</option>${t.roles.map(r=>`<option ${T.role[p.employeeId]===r?'selected':''}>${r}</option>`).join('')}</select>`;
+  showModal(`<div class="modal-head"><h3>Production targets</h3><button class="modal-close" onclick="closeModal()"><svg class="icon" style="width:14px;height:14px"><use href="#i-x"/></svg></button></div>
+    <form id="f-prod-t"><div class="modal-body">
+      <div class="subtext">Role defaults apply to everyone in that role unless you set a personal target below.</div>
+      <div><label class="field-label" for="pt-rev">Department revenue target (₹ / month)</label><input class="field-input mono" id="pt-rev" name="revenue" type="number" min="0" step="1000" value="${T.revenue}"><div class="subtext">Split equally between SMMs. Set some SMMs by hand and the rest share what's left.</div></div>
+      <div><label class="field-label" for="pt-grow">Client growth target (% vs last month)</label><input class="field-input mono" id="pt-grow" name="growth" type="number" min="1" step="1" value="${T.growthShared?'':T.growth}" placeholder="Shared target: ${T.growth}%"></div>
+      <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;"><div><label class="field-label" for="pt-ed">Videos per editor</label><input class="field-input mono" id="pt-ed" name="editor" type="number" min="1" value="${T.editor}"></div><div><label class="field-label" for="pt-vg">Videos per videographer</label><input class="field-input mono" id="pt-vg" name="videographer" type="number" min="1" value="${T.videographer}"></div></div>
+      <div><label class="field-label">People — role and personal target (optional)</label><div class="subtext">SMMs in ₹, editors and videographers in videos. Leave blank for the default.</div>
+        ${people.map(p=>`<div style="display:grid;grid-template-columns:1fr 150px 130px;gap:8px;align-items:center;margin-top:6px;font-size:13px;"><span>${esc(p.name)}</span>${roleOpts(p)}<input class="field-input mono" data-person="${p.employeeId}" type="number" min="0" value="${T.person[p.employeeId]??''}" placeholder="Default" style="padding:6px 8px;"></div>`).join('')}
+      </div>
+    </div>
+    <div class="modal-foot"><div></div><div style="display:flex;gap:8px;"><button type="button" class="btn ghost" onclick="closeModal()">Cancel</button><button type="submit" class="btn primary">Save targets</button></div></div></form>`, true);
+  document.getElementById('f-prod-t').addEventListener('submit', async e=>{
+    e.preventDefault();
+    const f = e.target, person = {}, role = {};
+    f.querySelectorAll('[data-person]').forEach(i=>{ if(i.value!=='') person[i.dataset.person] = Math.max(0, Number(i.value)||0); });
+    f.querySelectorAll('[data-role]').forEach(i=>{ if(i.value) role[i.dataset.role] = i.value; });
+    const body = {revenue:Math.max(0, Number(f.revenue.value)||0), growth:f.growth.value===''?null:Math.max(1, Number(f.growth.value)||1), editor:Math.max(1, Math.round(Number(f.editor.value)||75)), videographer:Math.max(1, Math.round(Number(f.videographer.value)||75)), person, role};
+    try{ await apiJson('/api/departments/production/targets', {method:'PUT', headers:{'Content-Type':'application/json'}, body:JSON.stringify(body)}); await Promise.all([loadProdOverview(), loadDeptScores().catch(()=>{})]); closeModal(); toast('Targets saved'); render(); }
+    catch(err){ toast(err.message||"Couldn't save the targets"); }
+  });
+}
+
 function workspaceMyScore(){
   const t = pmMine;
   if(!t) return `<div class="empty">Loading your score…</div>`;
@@ -3064,7 +3356,7 @@ function openPmClient(id){
   showModal(`
     <div class="modal-head"><h3>${esc(c.name)}</h3><button class="modal-close" onclick="closeModal()"><svg class="icon" style="width:14px;height:14px"><use href="#i-x"/></svg></button></div>
     <form id="f-pm-client"><div class="modal-body">
-      <div><label class="field-label" for="pm-owner">Handled by</label><select class="field-input" id="pm-owner" name="owner"><option value="">Automatic — the account manager${c.owner&&c.owner.auto?' (now '+esc(c.owner.name)+')':''}</option>${t.team.concat(c.owner && !c.owner.auto && !t.team.some(e=>e.id===c.owner.id)?[c.owner]:[]).map(e=>`<option value="${e.id}" ${c.owner&&!c.owner.auto&&c.owner.id===e.id?'selected':''}>${esc(e.name)}</option>`).join('')}</select><div class="subtext">The person who runs this client's ads. Their score counts this client.</div></div>
+      <div><label class="field-label">Handled by</label>${handlerPickerHTML(t.team, c.owners || (c.owner?[c.owner]:[]), 'the account manager'+(c.owner&&c.owner.auto?' (now '+esc(c.owner.name)+')':''))}</div>
       <div><label class="field-label" for="pm-target">Target cost per lead (${esc(c.currency)})</label><input class="field-input mono" id="pm-target" name="target" type="number" min="0" step="0.01" value="${c.targetCpl!=null?c.targetCpl:''}" placeholder="Leave empty for no target"></div>
       <div><label class="field-label" for="pm-status">Campaign status</label><select class="field-input" id="pm-status" name="status"><option value="">Not set</option>${t.statuses.map(s2=>`<option ${c.campaignStatus===s2?'selected':''}>${s2}</option>`).join('')}</select></div>
       <div class="subtext">Budget comes from the client's campaign brief (client page).</div>
@@ -3075,7 +3367,7 @@ function openPmClient(id){
     const f = new FormData(e.target), target = String(f.get("target")||"").trim();
     if(target && !(Number(target)>0)){ toast("Target must be more than 0"); return; }
     try{
-      await apiJson(`/api/departments/pm/clients/${id}`, {method:"PUT", headers:{"Content-Type":"application/json"}, body:JSON.stringify({ownerId:f.get("owner")||null, targetCpl:target?Number(target):null, campaignStatus:f.get("status")||null})});
+      await apiJson(`/api/departments/pm/clients/${id}`, {method:"PUT", headers:{"Content-Type":"application/json"}, body:JSON.stringify({ownerIds:pickedHandlers(e.target), targetCpl:target?Number(target):null, campaignStatus:f.get("status")||null})});
       await Promise.all([loadPmTracking(), loadPmOverview().catch(()=>{}), loadDeptSummary(PM_DEPT).catch(()=>{})]); closeModal(); toast("Saved"); render();
     }catch(err){ toast(err.message || "Couldn't save"); }
   });
@@ -4100,6 +4392,7 @@ const MODULES = [
     {id:"plan", label:"My Action Plan", icon:"i-target", when:()=>isDeptHead(currentUser), count:()=>myPlanPending()},
     {id:"plans", label:"Dept Action Plans", icon:"i-target", when:()=>canSeePlans(currentUser), count:()=>openNeedsInput().length},
     {id:"score", label:"My Score", icon:"i-trend", when:()=>isPmMember(currentUser)},
+    {id:"production", label:"My Score", icon:"i-trend", when:()=>isProdMember(currentUser) && !isPmMember(currentUser)},
     {id:"sales", label:"My Sales", icon:"i-trend", when:()=>isSalesRole(currentUser) && !isLeadershipRole(currentUser)},
     {id:"tasks", label:"My Tasks", icon:"i-board", count:()=>currentUser?clientTasks.filter(t=>isMyTask(t) && t.status!=="Done").length+myContentItems.filter(i=>i.stage!=="Published").length:0},
     {id:"attendance", label:"My Attendance", icon:"i-attendance", count:()=>currentUser?leaveRequests.filter(l=>l.empId===currentUser.id && l.status==="Pending").length:0},
@@ -4140,7 +4433,6 @@ const MODULES = [
     ...DEPARTMENTS.map(d=>({id:deptSlug(d), label:d, icon:"i-users", when:()=>canSeeDeptPage(d)})),
   ]},
   {id:"accounts", label:"Accounts", icon:"i-wallet", sub:[
-    {id:"overview", label:"Overview", icon:"i-trend"},
     {id:"quotes", label:"Quotes", icon:"i-handshake", count:()=>quotes.filter(q=>q.status==="Submitted to Finance").length},
     {id:"invoices", label:"Invoices", icon:"i-receipt", count:()=>invoices.filter(i=>invoiceStatus(i)==="Overdue").length},
     {id:"receipts", label:"Payment Receipts", icon:"i-receipt", count:()=>pendingSalesPayments().length},
@@ -4155,7 +4447,7 @@ const MODULES = [
     {id:"reports", label:"Reports", icon:"i-file"},
   ]},
 ];
-let nav = {module:"dashboard", sub:{workspace:"overview", calendar:"main", departments:"overview", hr:"overview", marketing:"overview", sales:"overview", clients:"overview", accounts:"overview"}, detail:null};
+let nav = {module:"dashboard", sub:{workspace:"overview", calendar:"main", departments:"overview", hr:"overview", marketing:"overview", sales:"overview", clients:"overview", accounts:"quotes"}, detail:null};
 
 // An "HR Executive" (role containing "HR") only manages HR — hiring, attendance, leave, payroll,
 // advances, complaints, policies — so their sidebar shows nothing else. Their payroll work already
@@ -4293,9 +4585,9 @@ function visibleModulesLegacy(){
 // until a reload. Tabs that hold other people's actionable requests re-fetch each time they're opened.
 const TAB_REFRESH = {
   "hr/programs":[loadHrPrograms], "hr/overview":[loadHrPrograms],
-  "marketing/performance":[()=>loadMetaScore().catch(()=>{}), ()=>loadOwnAdMetrics().catch(()=>{})], "marketing/overview":[()=>loadMktTargets().catch(()=>{}), ()=>loadMetaScore(mktMonthNow()).catch(()=>{}), ()=>loadOwnAdMetrics().catch(()=>{}), ()=>loadSocial().catch(()=>{})], "workspace/overview":[()=>loadSocialStatus().catch(()=>{})],
+  "marketing/performance":[()=>loadMetaScore().catch(()=>{}), ()=>loadOwnAdMetrics().catch(()=>{})], "marketing/overview":[()=>loadMktTargets().catch(()=>{}), ()=>loadMetaScore(mktMonthNow()).catch(()=>{}), ()=>loadOwnAdMetrics().catch(()=>{}), ()=>loadSocial().catch(()=>{})], "workspace/overview":[()=>loadSocialStatus().catch(()=>{}), async ()=>{ await loadDeptHeads().catch(()=>{}); const d = currentUser && headDeptOf(currentUser.name); if(d) await Promise.all(deptPageJobs(d).map(j=>j())); }],
   "sales/overview":[()=>loadSalesOverview().catch(()=>{}), ()=>loadLeads().catch(()=>{})],
-  "workspace/plan":[loadDeptHeads, loadActionPlans], "workspace/score":[loadDeptHeads, loadPmMine], "workspace/sales":[()=>loadSalesOverview().catch(()=>{})], "workspace/plans":[loadDeptHeads, loadActionPlans],
+  "workspace/plan":[loadDeptHeads, loadActionPlans], "workspace/score":[loadDeptHeads, loadPmMine], "workspace/production":[loadDeptHeads, ()=>loadProdMine().catch(()=>{ prodMine = null; }), ()=>loadClients().catch(()=>{})], "workspace/sales":[()=>loadSalesOverview().catch(()=>{})], "workspace/plans":[loadDeptHeads, loadActionPlans],
   "calendar/main":[()=>loadCalendarDept().catch(()=>{}), ()=>loadCalendarPrograms().catch(()=>{}), ()=>loadCompanyEvents().catch(()=>{}), ()=>loadCalendarClientMeetings(), ()=>loadServiceBoards().catch(()=>{}), ()=>loadTasks().catch(()=>{}), ()=>loadPolicy().catch(()=>{})],
   "workspace/payments":[loadPaymentRequests], "hr/payments":[loadPaymentRequests], "accounts/requests":[loadPaymentRequests, loadPendingAdvanceDisbursements],
   "workspace/tasks":[loadTasks, loadMyContentItems], "marketing/content":[loadContentItems, ()=>loadMktTargets().catch(()=>{}), ()=>loadSocial().catch(()=>{}), ()=>loadOwnAdMetrics().catch(()=>{})],
@@ -4303,16 +4595,18 @@ const TAB_REFRESH = {
   // Finance sees what Sales just pushed without a reload; Overview always reflects the latest approvals.
   // Quotes live behind CRM access, so a Finance-only sign-in (no CRM role) skips that fetch.
   "accounts/receipts":[loadInvoices, ()=>canLoadQuotes()?loadQuotes():null, ()=>isFinanceAdminUser(currentUser)?loadApprovedReceipts():loadReceiptsSummary(), ()=>isFinanceAdminUser(currentUser)?loadLeadAdvances().catch(()=>{}):null],
-  "accounts/overview":[()=>isFinanceAdminUser(currentUser)?refreshFinanceReports():null],
+  "accounts/reports":[()=>isFinanceAdminUser(currentUser)?refreshFinanceReports():null],
   "accounts/commissions":[()=>isFinanceAdminUser(currentUser)?loadCommissionSummary():null],
 };
 function canLoadQuotes(){ return !!(currentUser && (currentUser.isAdmin || (currentUser.roles||[]).some(r=>r==='SALES'||r==='SALES_HEAD'))); }
 function refreshTab(mid, sid){
   let jobs = TAB_REFRESH[mid+"/"+sid];
-  if(!jobs && mid==="departments") jobs = sid==="overview" ? [loadDeptHeads, loadDeptOverview, ()=>loadDeptScores().catch(()=>{})] : (deptFromSlug(sid) ? [loadDeptHeads, ()=>loadActionPlans().catch(()=>{}), ()=>loadDeptScores().catch(()=>{}), ()=>loadDeptSummary(deptFromSlug(sid)), ...(deptFromSlug(sid)==="Sales"?[()=>loadSalesOverview().catch(()=>{ salesOverviewData = null; }), ()=>loadLeads().catch(()=>{})]:[]), ...(deptFromSlug(sid)===PM_DEPT?[()=>loadPmTracking().catch(()=>{}), ()=>loadPmOverview().catch(()=>{ pmOverview = null; }), ()=>loadPmPerson().catch(()=>{ pmViewId = null; pmPerson = null; })]:[])] : null);
+  if(!jobs && mid==="departments") jobs = sid==="overview" ? [loadDeptHeads, loadDeptOverview, ()=>loadDeptScores().catch(()=>{})] : (deptFromSlug(sid) ? deptPageJobs(deptFromSlug(sid)) : null);
   if(!jobs) return;
   Promise.all(jobs.map(j=>j())).then(()=>{ if(nav.module===mid && nav.sub[mid]===sid && !nav.detail) render(); }).catch(err=>console.error("Couldn't refresh "+mid+"/"+sid, err));
 }
+// Everything one department page needs (Departments → <dept>, and a head's My Workspace → Overview).
+function deptPageJobs(d){ return [loadDeptHeads, ()=>loadActionPlans().catch(()=>{}), ()=>loadDeptScores().catch(()=>{}), ()=>loadDeptSummary(d), ...(d==="Sales"?[()=>loadSalesOverview().catch(()=>{ salesOverviewData = null; }), ()=>loadLeads().catch(()=>{})]:[]), ...(d===PROD_DEPT?[()=>loadProdOverview().catch(()=>{ prodData = null; }), ()=>loadProdPerson().catch(()=>{ prodViewId = null; prodPerson = null; })]:[]), ...(d===PM_DEPT?[()=>loadPmTracking().catch(()=>{}), ()=>loadPmOverview().catch(()=>{ pmOverview = null; }), ()=>loadPmPerson().catch(()=>{ pmViewId = null; pmPerson = null; })]:[])]; }
 function setModule(id){ if(!visibleModules().some(m=>m.id===id)) return; nav.module=id; nav.detail=null; render(); refreshTab(id, nav.sub[id]); }
 function setSub(mid, sid){ const mods=visibleModules(); const mod=mods.find(m=>m.id===mid); if(!mod) return; if(mod.sub && !mod.sub.some(s=>s.id===sid)) return; nav.module=mid; nav.sub[mid]=sid; nav.detail=null; render(); refreshTab(mid, sid); }
 function closeDetail(){ nav.detail=null; render(); }
@@ -4353,6 +4647,7 @@ const TOPBAR_TITLES = {
   workspace: {
     overview:["My Workspace", ()=>currentUser?currentUser.role+" · "+currentUser.name:"Your personal snapshot"],
     plan:["My Action Plan", ()=>{ const d = currentUser?headDeptOf(currentUser.name):null; return d ? d+" · file today's plan" : ""; }],
+    production:["My Score", ()=>prodMine&&prodMine.person&&prodMine.person.score!=null ? prodMine.person.score+" / 100 · "+monthLabel(prodMine.month) : "Production · "+monthLabel(prodMonth)],
     score:["My Score", ()=>pmMine&&pmMine.scorecard[0]&&pmMine.scorecard[0].score!=null ? pmMine.scorecard[0].score+" / 100 · "+monthLabel(pmMine.month) : "Performance Marketing · "+monthLabel(pmMonth)],
     sales:["My Sales", ()=>{ const d = salesOverviewData, p = d && currentUser && d.people.find(x=>x.employeeId===currentUser._dbId); return p && p.score.score!=null ? p.score.score+" / 100 · "+monthLabel(d.month) : "Sales · "+monthLabel(salesMonth); }],
     plans:["Dept Action Plans", ()=>{ const h = DEPARTMENTS.filter(d=>deptHeads[d]); return h.filter(d=>planFor(d,TODAY)).length+" of "+h.length+" heads filed today"; }],
@@ -4396,7 +4691,6 @@ const TOPBAR_TITLES = {
     all:["All Clients", ()=>liveClients().length+" on record"],
   },
   accounts: {
-    overview:["Accounts Overview","Revenue, receivables and payables"],
     invoices:["Invoices", ()=>invoices.filter(i=>invoiceStatus(i)!=="Paid").length+" awaiting payment"],
     receipts:["Payment Receipts", ()=>pendingSalesPayments().length+" pushed by Sales, awaiting confirmation"],
     requests:["Payment Requests", ()=>(pendingAdvanceDisbursements.length+pendingPaymentRequests().length)+" awaiting Finance"],
@@ -4408,7 +4702,7 @@ const TOPBAR_TITLES = {
     commissions:["Sales Commissions", ()=>inr(payables.filter(p=>p.category==="Commission").reduce((s,p)=>s+payableBalance(p),0))+" outstanding"],
     coa:["Chart of Accounts","Main accounts and sub-accounts, classified as Asset, Liability, Income or Expense"],
     journal:["Journal", ()=>journalEntries.length+" manual entries"],
-    reports:["Reports", ()=>"P&L and Balance Sheet · "+MONTH_LABEL[payroll.selectedMonth]],
+    reports:["Reports", ()=>"P&L, Balance Sheet and department profitability · "+MONTH_LABEL[payroll.selectedMonth]],
   },
 };
 function renderTopbar(){
@@ -4512,17 +4806,161 @@ function render(){
   if(nav.module==="dashboard") root.innerHTML = viewDashboard();
   else if(nav.module==="calendar") root.innerHTML = calendarView();
   else if(nav.module==="departments") root.innerHTML = nav.sub.departments==="overview" ? deptsOverview() : deptPage(deptFromSlug(nav.sub.departments));
-  else if(nav.module==="workspace") root.innerHTML = ({overview:workspaceOverview,plan:workspacePlan,plans:workspacePlansTeam,score:workspaceMyScore,sales:workspaceMySales,tasks:workspaceTasks,attendance:workspaceAttendance,payroll:workspacePayroll,advance:workspaceAdvance,payments:workspacePaymentRequests,commission:workspaceCommission,leaderboard:workspaceLeaderboard,complaints:workspaceComplaints})[nav.sub.workspace]();
+  else if(nav.module==="workspace") root.innerHTML = ({overview:workspaceOverview,plan:workspacePlan,plans:workspacePlansTeam,score:workspaceMyScore,production:workspaceMyProduction,sales:workspaceMySales,tasks:workspaceTasks,attendance:workspaceAttendance,payroll:workspacePayroll,advance:workspaceAdvance,payments:workspacePaymentRequests,commission:workspaceCommission,leaderboard:workspaceLeaderboard,complaints:workspaceComplaints})[nav.sub.workspace]();
   else if(nav.module==="hr") root.innerHTML = ({overview:hrOverview,directory:hrDirectory,attendance:hrAttendance,hiring:hrHiring,programs:hrProgramsView,payroll:hrPayroll,advances:hrAdvances,payments:workspacePaymentRequests,complaints:hrComplaints,notices:hrNotices,policies:hrPolicies})[nav.sub.hr]();
   else if(nav.module==="marketing") root.innerHTML = ({overview:mktOverview,content:mktContent,performance:mktPerformance})[nav.sub.marketing]();
   else if(nav.module==="sales") root.innerHTML = ({overview:salesOverview,leads:mktLeads,quotes:mktQuotes,invoices:mktInvoices})[nav.sub.sales]();
   else if(nav.module==="clients") root.innerHTML = ({overview:clientsOverview,all:clientsAll})[nav.sub.clients]();
-  else if(nav.module==="accounts") root.innerHTML = ({overview:acctOverview,invoices:acctInvoices,receipts:acctPaymentReceipts,requests:acctPaymentRequests,payroll:acctPayroll,payables:acctPayables,expenses:acctExpenses,banks:acctBanks,quotes:acctQuotes,commissions:acctCommissions,coa:acctChartOfAccounts,journal:acctJournal,reports:acctReports})[nav.sub.accounts]();
+  else if(nav.module==="accounts") root.innerHTML = ({invoices:acctInvoices,receipts:acctPaymentReceipts,requests:acctPaymentRequests,payroll:acctPayroll,payables:acctPayables,expenses:acctExpenses,banks:acctBanks,quotes:acctQuotes,commissions:acctCommissions,coa:acctChartOfAccounts,journal:acctJournal,reports:acctReports})[nav.sub.accounts]();
   if(nav.module==="marketing" && nav.sub.marketing==="content") initContentBoard();
   if(nav.module==="workspace" && nav.sub.workspace==="tasks") renderMyTaskBoard();
 }
 
 /* ===================== DASHBOARD ===================== */
+/* ===================== FINANCE DASHBOARD =====================
+   The Dashboard for Finance / Admin sign-ins (it replaced Accounts → Overview). Every figure comes from the same reports as
+   Accounts → Reports (P&L, Balance Sheet, Department profitability), so the two can't disagree. Department targets are the
+   department revenue targets that also drive the department scores (leadership sets them here or under Score targets). */
+let finDashMonth = prevMonth(TODAY.slice(0,7)), finTargets = null, finLoading = false;
+const finMonths = () => { const m0 = TODAY.slice(0,7); return [prevMonth(prevMonth(m0)), prevMonth(m0), m0]; };
+function ensureFinanceDash(){
+  if(finLoading) return;
+  const need = [...new Set(finMonths().concat(finDashMonth))].filter(m=>!financeReportsCache.pl[m] || !financeReportsCache.bs[m] || !financeReportsCache.deptProfit[m]);
+  if(!need.length && finTargets) return;
+  finLoading = true;
+  Promise.all([...need.map(m=>loadFinanceReports(m)), finTargets ? null : apiJson('/api/scores/targets').then(r=>{ finTargets = r.targets; })])
+    .catch(err=>console.error("Couldn't load the finance dashboard", err))
+    .finally(()=>{ finLoading = false; if(nav.module==='dashboard') render(); });
+}
+function finSetMonth(m){ finDashMonth = m; ensureFinanceDash(); render(); }
+const finShortMonth = m => monthLabel(m).slice(0,3);
+const FIN_COLORS = ['var(--ink)', 'var(--neg)', 'var(--warn)', '#3d5bd9', 'var(--pos)', 'var(--ink-faint)'];
+
+function financeDashboardHTML(){
+  ensureFinanceDash();
+  const months = finMonths(), cur = months[2], last = months[1];
+  const ready = months.concat(finDashMonth).every(m=>financeReportsCache.pl[m] && financeReportsCache.bs[m] && financeReportsCache.deptProfit[m]);
+  if(!ready) return `<div class="empty">Loading the finance dashboard…</div>`;
+  const bs = financeReportsCache.bs[cur], PL = m => financeReportsCache.pl[m], DP = m => financeReportsCache.deptProfit[m];
+  const overdue = invoices.filter(i=>invoiceStatus(i)==="Overdue").reduce((s,i)=>s+invoiceBalance(i),0);
+  const assets = bs.totalAssets, owed = bs.totalLiabilities, cash = bs.cashAndBankTotal, recv = bs.receivable;
+  const lp = PL(last), lpPct = lp.income ? Math.round(100*lp.netProfit/lp.income) : null;
+
+  // 1. Net worth + headline numbers
+  const kp = (l, v, d) => `<div style="padding:18px;border-left:1px solid var(--line);"><div class="kpi-label">${l}</div><div class="mono" style="font-size:22px;font-weight:800;margin:4px 0 2px;">${v}</div><div style="font-size:12px;color:var(--ink-soft);">${d}</div></div>`;
+  const hero = `<div class="panel fin-hero">
+    <div style="background:#111;color:#fff;padding:22px;">
+      <div style="font-size:11px;letter-spacing:.6px;text-transform:uppercase;color:#aaa;font-weight:700;">Net worth</div>
+      <div class="mono" style="font-size:34px;font-weight:800;line-height:1.1;margin:6px 0;">${inr(bs.equity)}</div>
+      <div style="font-size:12.5px;color:#ccc;">What we have minus what we owe · as of ${fmtDateShort(TODAY)}</div>
+      <div style="display:flex;height:12px;border-radius:6px;overflow:hidden;margin:16px 0 8px;background:#333;">${assets>0?`<i title="Cash & bank ${inr(cash)}" style="display:block;width:${Math.max(0,cash)/assets*100}%;background:#7fd6a2;"></i><i title="Receivables ${inr(recv)}" style="display:block;width:${Math.max(0,recv)/assets*100}%;background:#3e8f63;"></i>`:''}</div>
+      <div style="display:flex;justify-content:space-between;font-size:12px;color:#ccc;"><span>Assets <b style="color:#fff;">${shortInr(assets)}</b></span><span>Owed <b style="color:#fff;">${shortInr(owed)}</b></span></div>
+    </div>
+    <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));">
+      ${kp('Cash &amp; bank', shortInr(cash), `${bs.cashAndBank.length} account${bs.cashAndBank.length===1?'':'s'}`)}
+      ${kp('Receivables', shortInr(recv), overdue?`<span style="color:var(--neg);">${shortInr(overdue)} overdue</span>`:'nothing overdue')}
+      ${kp('Owed', shortInr(owed), bs.payrollPayable?`${shortInr(bs.payrollPayable)} of it salaries`:'no unpaid salaries')}
+      ${kp(`Profit · ${finShortMonth(last)}`, shortInr(lp.netProfit), lpPct==null?'no income':`<span style="color:var(--${lp.netProfit<0?'neg':'pos'});">${lpPct}% of income</span>`)}
+    </div>
+  </div>`;
+
+  // 2. Income vs expenses, last three months
+  const data = months.map(m=>({m, i:PL(m).income, e:PL(m).totalExpense}));
+  const W=700, H=280, x0=64, y0=20, ch=200, mx=Math.max(1, ...data.flatMap(d=>[d.i,d.e]))*1.15, y=v=>y0+ch-v/mx*ch, bw=56, gw=(W-x0-20)/data.length;
+  let svg = `<svg viewBox="0 0 ${W} ${H}" width="100%" role="img" aria-label="Income vs expenses by month">`;
+  for(let k=0;k<=4;k++){ const v = mx/4*k; svg += `<line x1="${x0}" x2="${W-10}" y1="${y(v)}" y2="${y(v)}" stroke="var(--line)"/><text x="${x0-8}" y="${y(v)+4}" text-anchor="end" font-size="11" fill="var(--ink-faint)">${shortInr(v)}</text>`; }
+  data.forEach((d,i)=>{ const cx = x0+gw*i+gw/2, p = d.i-d.e;
+    svg += `<rect x="${cx-bw-4}" y="${y(d.i)}" width="${bw}" height="${y0+ch-y(d.i)}" rx="4" fill="var(--pos)"><title>${monthLabel(d.m)} income ${inr(d.i)}</title></rect>`;
+    svg += `<rect x="${cx+4}" y="${y(d.e)}" width="${bw}" height="${y0+ch-y(d.e)}" rx="4" fill="var(--ink-faint)" fill-opacity=".55"><title>${monthLabel(d.m)} expenses ${inr(d.e)}</title></rect>`;
+    svg += `<text x="${cx-bw/2-4}" y="${y(d.i)-6}" text-anchor="middle" font-size="11.5" font-weight="700" fill="var(--pos)">${shortInr(d.i)}</text>`;
+    svg += `<text x="${cx+bw/2+4}" y="${y(d.e)-6}" text-anchor="middle" font-size="11.5" fill="var(--ink-soft)">${shortInr(d.e)}</text>`;
+    svg += `<text x="${cx}" y="${y0+ch+20}" text-anchor="middle" font-size="12.5" font-weight="700" fill="var(--ink)">${finShortMonth(d.m)}${d.m===cur?' (to date)':''}</text>`;
+    svg += `<text x="${cx}" y="${y0+ch+40}" text-anchor="middle" font-size="12" font-weight="800" fill="${p<0?'var(--neg)':'var(--ink)'}">${p<0?'Loss ':'Profit '}${shortInr(Math.abs(p))}</text>`; });
+  svg += '</svg>';
+  const pp = PL(months[0]);
+  const ieSub = `${finShortMonth(last)} ${lp.netProfit<0?'loss':'profit'} ${shortInr(Math.abs(lp.netProfit))}, ${lp.netProfit>=pp.netProfit?'up':'down'} from ${shortInr(pp.netProfit)} in ${finShortMonth(months[0])}. ${finShortMonth(cur)} is the month so far.`;
+  const lg = (c, t) => `<span style="display:inline-flex;align-items:center;gap:6px;"><i style="width:10px;height:10px;border-radius:3px;background:${c};display:inline-block;"></i>${t}</span>`;
+  const ie = `<div class="panel"><div class="panel-head"><div><h3>Income vs expenses</h3><div class="sub">${esc(ieSub)}</div></div></div><div class="panel-body">${svg}
+    <div style="display:flex;gap:14px;flex-wrap:wrap;font-size:12px;color:var(--ink-soft);margin-top:6px;">${lg('var(--pos)','Income (collected)')}${lg('var(--ink-faint)','Expenses')}</div></div></div>`;
+
+  // 3. Where the money goes (selected month)
+  const monthOpts = (() => { const out = []; let m = cur; for(let i=0;i<12;i++){ out.push(m); m = prevMonth(m); } return out; })();
+  const mSel = `<select class="select-sm" aria-label="Month" onchange="finSetMonth(this.value)">${monthOpts.map(m=>`<option value="${m}" ${m===finDashMonth?'selected':''}>${monthLabel(m)}${m===cur?' (to date)':''}</option>`).join('')}</select>`;
+  const lines = PL(finDashMonth).lines.filter(l=>l.amount>0).sort((a,b)=>b.amount-a.amount);
+  const parts = lines.length>6 ? lines.slice(0,5).concat([{name:'Everything else', amount:lines.slice(5).reduce((s,l)=>s+l.amount,0)}]) : lines;
+  const tot = parts.reduce((s,p)=>s+p.amount,0);
+  let donut = `<svg viewBox="0 0 480 ${Math.max(180, 28+parts.length*28)}" width="100%" role="img" aria-label="Expense split">`;
+  if(tot>0){ const R=70, r=44, cx=90, cy=90; let a0 = -Math.PI/2;
+    parts.forEach((p,i)=>{ const a1 = a0+p.amount/tot*2*Math.PI - (parts.length===1?1e-4:0), lgA = a1-a0>Math.PI?1:0, P2=(rad,a)=>[cx+rad*Math.cos(a), cy+rad*Math.sin(a)];
+      const [x1,y1]=P2(R,a0),[x2,y2]=P2(R,a1),[x3,y3]=P2(r,a1),[x4,y4]=P2(r,a0);
+      donut += `<path d="M${x1},${y1} A${R},${R} 0 ${lgA} 1 ${x2},${y2} L${x3},${y3} A${r},${r} 0 ${lgA} 0 ${x4},${y4} Z" fill="${FIN_COLORS[i%FIN_COLORS.length]}"><title>${esc(p.name)}: ${inr(p.amount)}</title></path>`; a0 = a1; });
+    donut += `<text x="${cx}" y="${cy-2}" text-anchor="middle" font-size="15" font-weight="800" fill="var(--ink)">${shortInr(tot)}</text><text x="${cx}" y="${cy+15}" text-anchor="middle" font-size="10.5" fill="var(--ink-faint)">total</text>`;
+    parts.forEach((p,i)=>{ const yy = 28+i*28; donut += `<rect x="196" y="${yy-9}" width="10" height="10" rx="2" fill="${FIN_COLORS[i%FIN_COLORS.length]}"/><text x="212" y="${yy}" font-size="11.5" fill="var(--ink)">${esc(p.name.length>26?p.name.slice(0,25)+'…':p.name)}</text><text x="476" y="${yy}" text-anchor="end" font-size="12" font-weight="700" fill="var(--ink)">${shortInr(p.amount)} · ${Math.round(p.amount/tot*100)}%</text>`; });
+  }
+  donut += '</svg>';
+  const ex = `<div class="panel"><div class="panel-head" style="flex-wrap:wrap;gap:8px;"><div><h3>Where the money goes</h3><div class="sub">Expenses · ${monthLabel(finDashMonth)}</div></div>${mSel}</div><div class="panel-body">${tot>0?donut:'<div class="empty">No expenses recorded for this month.</div>'}
+    <div class="subtext" style="margin-top:6px;">Same lines as the P&amp;L in Accounts → Reports. Anything not recorded in Accounts (rent, bills) isn't here, so profit looks higher than it is.</div></div></div>`;
+
+  // 4. Departments: revenue vs target (selected month)
+  const dp = DP(finDashMonth), TG = (finTargets && finTargets.deptRevenue) || {};
+  const rows = dp.rows.map(r=>({d:r.dept, v:r.grossRevenue, t:TG[r.dept]||null})).sort((a,b)=>(b.t?b.v/b.t:-1)-(a.t?a.v/a.t:-1) || b.v-a.v);
+  const dmx = Math.max(1, ...rows.map(x=>Math.max(x.v, x.t||0)))*1.05;
+  const canSet = isLeadershipRole(currentUser);
+  const tv = rows.reduce((a,x)=>a+x.v,0), tt = rows.reduce((a,x)=>a+(x.t||0),0);
+  const deptRow = x => { const p = x.t ? Math.round(x.v/x.t*100) : null, c = p==null ? 'var(--ink-faint)' : p>=100 ? 'var(--pos)' : p>=60 ? 'var(--ink)' : 'var(--neg)';
+    return `<div style="display:grid;grid-template-columns:minmax(150px,190px) 1fr 100px;gap:14px;align-items:center;padding:12px 0;border-bottom:1px solid var(--line);">
+      <div><b style="display:block;font-size:13.5px;">${esc(x.d)}</b><span style="font-size:11.5px;color:var(--ink-faint);">${x.t?'Target '+shortInr(x.t):(canSet?'<a href="#" style="color:var(--neg);font-weight:700;" onclick="event.preventDefault();finOpenTargets()">Set a target</a>':'No target')}</span></div>
+      <div><div style="position:relative;height:18px;background:var(--surface-sunk);border-radius:5px;"><i style="position:absolute;left:0;top:0;bottom:0;border-radius:5px;width:${x.v/dmx*100}%;background:${c};"></i>${x.t?`<em title="Target ${inr(x.t)}" style="position:absolute;top:-4px;bottom:-4px;width:2px;background:var(--ink);left:${x.t/dmx*100}%;"></em>`:''}</div>
+        <div style="display:flex;justify-content:space-between;font-size:11.5px;color:var(--ink-soft);margin-top:5px;"><span><b>${shortInr(x.v)}</b> collected</span><span>${x.t?(x.v>=x.t?`${shortInr(x.v-x.t)} above target`:`${shortInr(x.t-x.v)} to go`):''}</span></div></div>
+      <div style="text-align:right;"><b class="mono" style="display:block;font-size:20px;color:${c};">${p==null?'—':p+'%'}</b><span style="font-size:11px;color:var(--ink-faint);">${p==null?'no target':'of target'}</span></div></div>`; };
+  const depts = `<div class="panel"><div class="panel-head" style="flex-wrap:wrap;gap:8px;"><div><h3>Departments · revenue vs target</h3><div class="sub">${monthLabel(finDashMonth)} · gross revenue collected. Bar = revenue, line = target.</div></div><div style="display:flex;gap:8px;align-items:center;">${mSel}${canSet?`<button class="btn btn-sm primary" onclick="finOpenTargets()">Set targets</button>`:''}</div></div>
+    <div class="panel-body" style="padding-top:0;">${rows.map(deptRow).join('')}
+      <div style="display:grid;grid-template-columns:minmax(150px,190px) 1fr 100px;gap:14px;align-items:center;padding:12px 0;"><div><b>All departments</b><span style="display:block;font-size:11.5px;color:var(--ink-faint);">${tt?'Targets add up to '+shortInr(tt):''}</span></div>
+        <div style="display:flex;justify-content:space-between;font-size:11.5px;color:var(--ink-soft);"><span><b>${shortInr(tv)}</b> collected</span><span>${tt?shortInr(Math.max(0,tt-tv))+' to go':''}</span></div>
+        <div style="text-align:right;"><b class="mono" style="font-size:20px;">${tt?Math.round(tv/tt*100)+'%':'—'}</b></div></div></div></div>`;
+
+  // 5. Profit by department (selected month)
+  const pr = dp.rows.map(r=>({d:r.dept, p:r.profit})).sort((a,b)=>b.p-a.p);
+  const PW=520, rh=36, px0=170, PH=pr.length*rh+20, pmx=Math.max(1, ...pr.map(r=>Math.abs(r.p))), neg = pr.some(r=>r.p<0), zero = neg ? px0+(PW-px0-70)*0.35 : px0, sc = (PW-zero-70)/pmx;
+  let psvg = `<svg viewBox="0 0 ${PW} ${PH}" width="100%" role="img" aria-label="Profit by department"><line x1="${zero}" x2="${zero}" y1="4" y2="${PH-8}" stroke="var(--line)"/>`;
+  pr.forEach((r,i)=>{ const yy = 10+i*rh, w = Math.abs(r.p)*sc, x = r.p<0 ? zero-w : zero;
+    psvg += `<text x="0" y="${yy+15}" font-size="12.5" fill="var(--ink)">${esc(r.d)}</text><rect x="${x}" y="${yy+2}" width="${Math.max(2,w)}" height="20" rx="4" fill="${r.p<0?'var(--neg)':'var(--pos)'}" fill-opacity=".85"><title>${esc(r.d)}: ${inr(r.p)}</title></rect>`;
+    psvg += `<text x="${r.p<0?x-6:x+w+6}" y="${yy+16}" font-size="12" font-weight="700" text-anchor="${r.p<0?'end':'start'}" fill="${r.p<0?'var(--neg)':'var(--ink)'}">${shortInr(r.p)}</text>`; });
+  psvg += '</svg>';
+  const profit = `<div class="panel"><div class="panel-head"><div><h3>Profit by department</h3><div class="sub">${monthLabel(finDashMonth)} · revenue net of commission, minus the department's salaries and expenses and its share of overhead</div></div></div><div class="panel-body">${psvg}
+    <div class="subtext" style="margin-top:6px;">Full breakdown in <a href="#" onclick="event.preventDefault();setSub('accounts','reports')">Accounts → Reports</a>.</div></div></div>`;
+
+  // 6. Cash & bank
+  const bankOf = n => { const b = bankAccounts.find(x=>x.name===n); return b ? b.bank : ''; };
+  const banks = `<div class="panel"><div class="panel-head"><h3>Cash &amp; bank</h3><span class="sub">${bs.cashAndBank.length} account${bs.cashAndBank.length===1?'':'s'}</span></div><div class="panel-body" style="padding-top:0;">
+    ${[...bs.cashAndBank].sort((a,b)=>b.balance-a.balance).map(b=>`<div style="display:flex;justify-content:space-between;gap:8px;padding:10px 0;border-bottom:1px solid var(--line);font-size:13px;"><div>${esc(b.name)}${bankOf(b.name)?`<small style="display:block;font-size:11.5px;color:var(--ink-faint);">${esc(bankOf(b.name))}</small>`:''}</div><b class="mono">${inr(b.balance)}</b></div>`).join('')}
+    <div style="display:flex;justify-content:space-between;font-weight:800;padding-top:10px;"><span>Total</span><span class="mono">${inr(cash)}</span></div></div></div>`;
+
+  return hero
+    + `<div class="grid-2">${ie}${ex}</div>`
+    + depts
+    + `<div class="grid-2" style="grid-template-columns:1fr 1fr;">${profit}${banks}</div>`;
+}
+function finOpenTargets(){
+  if(!isLeadershipRole(currentUser)) return;
+  const TG = (finTargets && finTargets.deptRevenue) || {}, depts = SERVICE_DEPARTMENTS;
+  showModal(`<div class="modal-head"><h3>Department revenue targets</h3><button class="modal-close" onclick="closeModal()"><svg class="icon" style="width:14px;height:14px"><use href="#i-x"/></svg></button></div>
+    <form id="f-fin-t"><div class="modal-body">
+      <div class="subtext">Monthly gross revenue. These are the same targets the department scores use.</div>
+      ${depts.map(d=>`<div style="display:grid;grid-template-columns:1fr 160px;gap:8px;align-items:center;font-size:13px;"><span>${esc(d)}</span><input class="field-input mono" type="number" min="0" step="10000" data-d="${esc(d)}" value="${TG[d]??''}" placeholder="0"></div>`).join('')}
+      <div class="subtext" id="fin-t-sum"></div>
+    </div>
+    <div class="modal-foot"><div></div><div style="display:flex;gap:8px;"><button type="button" class="btn ghost" onclick="closeModal()">Cancel</button><button type="submit" class="btn primary">Save</button></div></div></form>`);
+  const f = document.getElementById('f-fin-t'), sum = () => { document.getElementById('fin-t-sum').textContent = 'Company target: '+inr([...f.querySelectorAll('[data-d]')].reduce((a,i)=>a+(Number(i.value)||0),0))+' a month'; };
+  f.querySelectorAll('[data-d]').forEach(i=>i.oninput=sum); sum();
+  f.addEventListener('submit', async e=>{
+    e.preventDefault();
+    const deptRevenue = {}; f.querySelectorAll('[data-d]').forEach(i=>{ deptRevenue[i.dataset.d] = Math.max(0, Number(i.value)||0); });
+    try{ const r = await apiJson('/api/scores/targets', {method:'PUT', headers:{'Content-Type':'application/json'}, body:JSON.stringify({deptRevenue})}); finTargets = r.targets; closeModal(); toast('Targets saved'); render(); }
+    catch(err){ toast(err.message||"Couldn't save the targets"); }
+  });
+}
+
 function viewDashboard(){
   const openTasks = clientTasks.filter(t=>t.status!=="Done").length;
   const overdueTasks = clientTasks.filter(t=>t.status!=="Done" && t.due && t.due<TODAY).length;
@@ -4553,6 +4991,9 @@ function viewDashboard(){
   const deptCounts = DEPARTMENTS.map(d=>({d,n:employees.filter(e=>e.dept===d).length})).sort((a,b)=>b.n-a.n);
   const maxDept = Math.max(...deptCounts.map(x=>x.n));
 
+  if(isFinanceAdminUser(currentUser)) return `${financeDashboardHTML()}
+  <div class="panel"><div class="panel-head"><h3>Needs your review</h3></div><div class="panel-body">${needsReview.length ? needsReview.map(n=>`<div class="feed-item"><div class="feed-dot"></div><div><div class="feed-text"><strong>${n.txt}</strong></div><div class="feed-time">${n.sub}</div></div></div>`).join('') : '<div class="empty">Nothing waiting.</div>'}</div></div>
+  ${dashboardModuleOverviews()}`;
   return `
   <div class="banner">
     <svg class="icon" style="width:15px;height:15px"><use href="#i-sliders"/></svg>
@@ -4725,9 +5166,16 @@ function dashboardModuleOverviews(){
 // open tasks, and Notices posted by administration/HR (see hrNotices()). Nothing else belongs here.
 // A Sales sign-in gets a different overview entirely — see workspaceOverviewSales() below — since
 // their workspace is about attendance, commission and leaderboard rank, not client delivery tasks.
+// A department head's team, under their own cards on My Workspace → Overview: the whole department page (every person's
+// score and target, clients, approvals) with the same click-through into each person.
+function myTeamHTML(){
+  const d = currentUser && headDeptOf(currentUser.name);
+  if(!d) return '';
+  return `<div style="display:flex;align-items:baseline;gap:10px;margin:26px 0 12px;"><h2 style="margin:0;font-size:18px;">My team · ${esc(d)}</h2><span class="subtext">You head this department</span></div>${deptPage(d)}`;
+}
 function workspaceOverview(){
   if(!currentUser) return '';
-  if(isSalesRole(currentUser)) return workspaceOverviewSales();
+  if(isSalesRole(currentUser)) return workspaceOverviewSales() + myTeamHTML();
   const myTasks = clientTasks.filter(t=>isMyTask(t));
   const openTasks = myTasks.filter(t=>t.status!=="Done");
   const overdueTasks = myTasks.filter(t=>t.status!=="Done" && t.due && t.due<TODAY);
@@ -4755,7 +5203,8 @@ function workspaceOverview(){
       <div class="panel-head"><h3>Notices</h3><div class="sub">From administration and HR</div></div>
       <div class="panel-body">${recentNotices.length ? recentNotices.map(n=>`<div class="feed-item"><div class="feed-dot" style="background:var(--brand);"></div><div><div class="feed-text"><strong>${esc(n.title)}</strong></div><div class="feed-time">${esc(n.message)}</div><div class="feed-time" style="margin-top:2px;">${esc(n.postedBy)} · ${fmtDateShort(n.postedDate)}</div></div></div>`).join("") : '<div class="empty">No notices right now.</div>'}</div>
     </div>
-  </div>`;
+  </div>
+  ${myTeamHTML()}`;
 }
 function workspaceOverviewSales(){
   const att = attendanceToday[currentUser.id];
@@ -9373,17 +9822,17 @@ function openEditTask(id){
 // data layer above, which now calls the server (the computation needs
 // cross-module payroll data only the server can read directly).
 const OVERHEAD_DEPTS = ["Administrative","Sales"];
-function acctProfitability(){
+function acctProfitability(embedded){
   const month = payroll.selectedMonth;
   const d = deptProfitability(month);
   const totals = d.rows.reduce((s,r)=>({grossRevenue:s.grossRevenue+r.grossRevenue, commission:s.commission+r.commission, revenue:s.revenue+r.revenue, directPayroll:s.directPayroll+r.directPayroll, directExpense:s.directExpense+r.directExpense, overheadShare:s.overheadShare+r.overheadShare, totalCost:s.totalCost+r.totalCost, profit:s.profit+r.profit}), {grossRevenue:0,commission:0,revenue:0,directPayroll:0,directExpense:0,overheadShare:0,totalCost:0,profit:0});
   const sorted = d.rows.slice().sort((a,b)=>b.profit-a.profit);
   const totalMargin = totals.revenue ? (totals.profit/totals.revenue*100) : null;
   return `
-  <div class="toolbar">
+  ${embedded?'':`  <div class="toolbar">
     <select class="select-sm" onchange="setPayrollMonth(this.value)">${Object.keys(payroll.history).sort().reverse().map(m=>`<option value="${m}" ${m===month?'selected':''}>${MONTH_LABEL[m]}</option>`).join("")}</select>
     <span class="faint" style="font-size:12px;">Revenue: Finance-approved payments received in ${MONTH_LABEL[month]}, net of sales commission · Costs: ${MONTH_LABEL[month]}</span>
-  </div>
+  </div>`}
   <div class="banner muted">
     <svg class="icon" style="width:15px;height:15px"><use href="#i-sliders"/></svg>
     <div><b>How the shared overhead is split.</b> Administrative &amp; Sales payroll (${inr(d.overheadPayroll)}, ${d.overheadHeadcount} people) + Rent (${inr(d.rent)}) + untagged/shared expenses (${inr(d.sharedExpenses)}) = ${inr(d.overheadPool)} pooled overhead this month, divided by ${d.totalHeadcount} client-facing heads = ${inr(Math.round(d.perHeadOverhead))} per person. Each department absorbs its own headcount × that rate — tag an expense to a department in Expenses to make it a direct cost instead. Revenue here is actual money in the door: only invoice payments Finance has approved (Accounts → Payment Receipts → Approve &amp; confirm), counted the month they were received — not the month invoiced — split across each invoice's department-tagged line items in proportion to their share of the bill, minus the ${Math.round(SALES_COMMISSION_RATE*100)}% sales commission it earns, since Sales draws no salary of its own. An invoice still awaiting approval contributes nothing yet — while costs are a full month's payroll.</div>
@@ -9426,9 +9875,6 @@ function acctProfitability(){
 // Overview shows exactly what Department Profitability shows — that's the
 // number that actually matters at a glance, more than a raw revenue/
 // receivables/payables/expenses/cash snapshot.
-function acctOverview(){
-  return acctProfitability();
-}
 // ---- Delete confirmation (quotes/invoices/payables/expenses/bank accounts) ----
 // Each kind maps to its own DELETE endpoint; the server is the real gatekeeper
 // on whether a delete is actually allowed (e.g. blocked once a payment's been
@@ -10672,6 +11118,7 @@ function acctReports(){
   const pl = computePL(month);
   const bs = computeBalanceSheet(month);
   const commissionRows = Object.keys(pl.commissionBySales).sort((a,b)=>pl.commissionBySales[b]-pl.commissionBySales[a]);
+  const deptProfit = acctProfitability(true);
   return `
   <div class="toolbar"><select class="select-sm" onchange="setPayrollMonth(this.value)">${Object.keys(payroll.history).sort().reverse().map(m=>`<option value="${m}" ${m===month?'selected':''}>${MONTH_LABEL[m]}</option>`).join("")}</select><div></div></div>
   <div class="banner muted"><svg class="icon" style="width:15px;height:15px"><use href="#i-sliders"/></svg><div>P&amp;L is accrual-basis (income when invoiced, expenses when incurred) for ${MONTH_LABEL[month]}. Click any line to see the individual records behind it. Liabilities below are grouped by their own liability account and only count what's due by the report date — recording a payment in Payables pays one down (and moves the bank balance) without ever touching P&amp;L again, since the expense was already recognized when it was incurred. Sales don't draw a salary — they earn ${Math.round(SALES_COMMISSION_RATE*100)}% commission on every payment Finance approves, logged automatically as a Commission payable. Payroll paid out through HR isn't posted to the bank ledger yet, so cash balances reflect invoice payments, payable settlements, expenses, transfers and journal entries only.</div></div>
@@ -10713,7 +11160,9 @@ function acctReports(){
         </tbody>
       </table></div>
     </div>
-  </div>`;
+  </div>
+  <h3 style="margin:22px 0 10px;font-size:15px;">Department profitability — ${MONTH_LABEL[month]}</h3>
+  ${deptProfit}`;
 }
 
 /* ===================== LOGIN GATE =====================

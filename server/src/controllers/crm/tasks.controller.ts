@@ -2,6 +2,7 @@ import { RequestHandler } from "express";
 import { prisma } from "../../db/prisma";
 import { asyncHandler } from "../../utils/asyncHandler";
 import { isCrmUser } from "../../middleware/crmAccess";
+import { logStepDone } from "../../services/production";
 import { tasksForUser, departmentTasksForUser, resolveAssignee, notifyUser } from "../../services/taskAccess.service";
 import { recordAudit } from "../../services/audit.service";
 import { loadBoards, stageForStatus } from "../../services/serviceBoards";
@@ -73,6 +74,8 @@ export const updateTask: RequestHandler = asyncHandler(async (req, res) => {
     include: { attachments: true },
   });
 
+  // Production: the assignee finishing their shoot or edit step logs it for approval (see services/production).
+  if (d.status === "DONE" && before.status !== "DONE") await logStepDone({ ...before, assigneeUserId: before.assigneeUserId });
   if (who && who.userId !== before.assigneeUserId) {
     await notifyUser(who.userId, { kind: "TASK_ASSIGNED", title: "A task was assigned to you", body: `${task.title} — ${before.client.name}`, link: "workspace/tasks" }, req.user!.sub);
     await notifyUser(before.assigneeUserId, { kind: "TASK_REASSIGNED", title: "A task was reassigned away from you", body: `${task.title} — ${before.client.name}` }, req.user!.sub);
