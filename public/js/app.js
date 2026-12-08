@@ -4585,7 +4585,7 @@ function visibleModulesLegacy(){
 // until a reload. Tabs that hold other people's actionable requests re-fetch each time they're opened.
 const TAB_REFRESH = {
   "hr/programs":[loadHrPrograms], "hr/overview":[loadHrPrograms],
-  "marketing/performance":[()=>loadMetaScore().catch(()=>{}), ()=>loadOwnAdMetrics().catch(()=>{})], "marketing/overview":[()=>loadMktTargets().catch(()=>{}), ()=>loadMetaScore(mktMonthNow()).catch(()=>{}), ()=>loadOwnAdMetrics().catch(()=>{}), ()=>loadSocial().catch(()=>{})], "workspace/overview":[()=>loadSocialStatus().catch(()=>{}), async ()=>{ await loadDeptHeads().catch(()=>{}); const d = currentUser && headDeptOf(currentUser.name); if(d) await Promise.all(deptPageJobs(d).map(j=>j())); }],
+  "marketing/performance":[()=>loadMetaScore().catch(()=>{}), ()=>loadOwnAdMetrics().catch(()=>{})], "marketing/overview":[()=>loadMktTargets().catch(()=>{}), ()=>loadMetaScore(mktMonthNow()).catch(()=>{}), ()=>loadOwnAdMetrics().catch(()=>{}), ()=>loadSocial().catch(()=>{})], "workspace/overview":[()=>loadSocialStatus().catch(()=>{}), async ()=>{ await loadDeptHeads().catch(()=>{}); const d = currentUser && headDeptOf(currentUser.name); if(d) await Promise.all(deptPageJobs(d).map(j=>j())); else if(isPmMember(currentUser)) await loadPmMine().catch(()=>{ pmMine = null; }); }],
   "sales/overview":[()=>loadSalesOverview().catch(()=>{}), ()=>loadLeads().catch(()=>{})],
   "workspace/plan":[loadDeptHeads, loadActionPlans], "workspace/score":[loadDeptHeads, loadPmMine], "workspace/production":[loadDeptHeads, ()=>loadProdMine().catch(()=>{ prodMine = null; }), ()=>loadClients().catch(()=>{})], "workspace/sales":[()=>loadSalesOverview().catch(()=>{})], "workspace/plans":[loadDeptHeads, loadActionPlans],
   "calendar/main":[()=>loadCalendarDept().catch(()=>{}), ()=>loadCalendarPrograms().catch(()=>{}), ()=>loadCompanyEvents().catch(()=>{}), ()=>loadCalendarClientMeetings(), ()=>loadServiceBoards().catch(()=>{}), ()=>loadTasks().catch(()=>{}), ()=>loadPolicy().catch(()=>{})],
@@ -5173,6 +5173,13 @@ function myTeamHTML(){
   if(!d) return '';
   return `<div style="display:flex;align-items:baseline;gap:10px;margin:26px 0 12px;"><h2 style="margin:0;font-size:18px;">My team · ${esc(d)}</h2><span class="subtext">You head this department</span></div>${deptPage(d)}`;
 }
+// A Performance Marketing team member (not the head, who gets "My team" instead): their own score page, the same one
+// under My Workspace → My Score, right on the Overview they land on. The server sends only their own clients and score.
+function myPmScoreHTML(){
+  if(!isPmMember(currentUser) || headDeptOf(currentUser.name)) return '';
+  const head = `<div style="display:flex;align-items:baseline;gap:10px;margin:0 0 12px;"><h2 style="margin:0;font-size:18px;">My work · ${esc(PM_DEPT)}</h2><span class="subtext">Only you can see this</span></div>`;
+  return head + (pmMine ? pmPersonViewHTML(pmMine) : `<div class="empty">Loading your score…</div>`) + `<div style="height:14px;"></div>`;
+}
 function workspaceOverview(){
   if(!currentUser) return '';
   if(isSalesRole(currentUser)) return workspaceOverviewSales() + myTeamHTML();
@@ -5187,6 +5194,7 @@ function workspaceOverview(){
   ${planReminderHTML()}
   ${socialReminderHTML()}
   ${feedbackDueHTML()}
+  ${myPmScoreHTML()}
   ${myDeptScoreHTML()}
   ${upcomingProgramsHTML()}
   <div class="kpi-grid">
@@ -11253,6 +11261,7 @@ Auth.init().then(async (authUser) => {
   nav.sub[nav.module] = (landingMod && landingMod.sub && landingMod.sub.length) ? landingMod.sub[0].id : (nav.sub[nav.module] || 'overview');
   document.getElementById('app-shell').hidden = false;
   render();
+  refreshTab(nav.module, nav.sub[nav.module]); // the landing tab's own data (e.g. a member's score on My Workspace → Overview)
   if(bootFailures.length) toast("Some data couldn't load ("+[...new Set(bootFailures)].join(", ")+") — try reloading; tell an admin if it keeps happening.");
   { const m = /^#feedback\/([\w-]+)$/i.exec(location.hash||''); if(m) openFeedbackFromLink(m[1]); }
 }).catch((err) => {
