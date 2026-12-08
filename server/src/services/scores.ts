@@ -1,4 +1,5 @@
 import { prisma } from "../db/prisma";
+import { paymentShare, paymentByDept } from "./finance/paymentDept";
 import { SERVICE_DEPARTMENTS } from "./departmentAccess";
 import { sheetLeadsInMonth } from "./leadSheet";
 
@@ -87,8 +88,7 @@ export async function deptRevenueCollected(dept: string, month: string) {
   for (const inv of invoices) {
     const total = inv.items.reduce((s, it) => s + num(it.amount), 0);
     if (total <= 0) continue;
-    const frac = inv.items.filter((it) => it.dept === dept).reduce((s, it) => s + num(it.amount), 0) / total;
-    inv.payments.filter((p) => p.paidDate >= monthStart(month) && p.paidDate <= monthEnd(month)).forEach((p) => { collected += num(p.amount) * frac; });
+    inv.payments.filter((p) => p.paidDate >= monthStart(month) && p.paidDate <= monthEnd(month)).forEach((p) => { collected += paymentShare(inv.items, p, dept); });
   }
   return collected;
 }
@@ -102,10 +102,10 @@ export async function deptRevenueByDay(since: Date) {
     if (total <= 0) continue;
     for (const p of inv.payments.filter((x) => x.paidDate >= since)) {
       const day = p.paidDate.toISOString().slice(0, 10);
-      for (const it of inv.items) {
-        if (!SERVICE_DEPARTMENTS.includes(it.dept)) continue;
-        const k = `${day}|${it.dept}`;
-        out.set(k, (out.get(k) ?? 0) + num(p.amount) * (num(it.amount) / total));
+      for (const [dept, amount] of paymentByDept(inv.items, p)) {
+        if (!SERVICE_DEPARTMENTS.includes(dept)) continue;
+        const k = `${day}|${dept}`;
+        out.set(k, (out.get(k) ?? 0) + amount);
       }
     }
   }

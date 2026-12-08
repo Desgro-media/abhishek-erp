@@ -24,6 +24,7 @@ export const invoicePaymentSchema = z.object({
   paidDate: dateStr,
   accountId: z.string().uuid(),
   note: z.string().optional(),
+  dept: z.string().trim().min(1).max(80).optional(), // the service this payment is for — see services/finance/paymentDept.ts
 });
 
 export const invoicePendingPaymentSchema = z.object({
@@ -32,6 +33,7 @@ export const invoicePendingPaymentSchema = z.object({
   salesPerson: z.string().optional(),
   note: z.string().optional(),
   upsellAmount: z.number().min(0).optional(),   // part of `amount` that is upsell
+  dept: z.string().trim().min(1).max(80).optional(), // the service this payment is for — see services/finance/paymentDept.ts
 });
 
 export const invoicePendingApprovalSchema = z.object({
@@ -40,6 +42,7 @@ export const invoicePendingApprovalSchema = z.object({
   // the sale, target, bonus and commission count in — so it is required, not defaulted to Sales' claim.
   date: dateStr,
   commissionRate: z.number().min(0).max(100).optional(),
+  dept: z.string().trim().min(1).max(80).optional(), // the service this payment is for — see services/finance/paymentDept.ts
 });
 
 // The client picks a Chart-of-Accounts Liability account; the server validates it is one and derives

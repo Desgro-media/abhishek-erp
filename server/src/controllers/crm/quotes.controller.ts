@@ -1,4 +1,5 @@
 import { RequestHandler } from "express";
+import { resolvePaymentDept } from "../../services/finance/paymentDept";
 import { Prisma } from "@prisma/client";
 import { prisma } from "../../db/prisma";
 import { asyncHandler } from "../../utils/asyncHandler";
@@ -237,6 +238,10 @@ export const approveQuotePendingPayment: RequestHandler = asyncHandler(async (re
   const pending = await prisma.quotePendingPayment.findUnique({ where: { id: pendingId } });
   if (!quote || !pending || pending.quoteId !== quoteId) return res.status(404).json({ error: "Pending payment not found" });
   if (pending.approved) return res.status(409).json({ error: "Already approved" });
+  // Which service the money is for — against the invoice if one exists already, otherwise the quote's services.
+  const existingInv = quote.invoiceId ? await prisma.invoice.findUnique({ where: { id: quote.invoiceId }, include: { items: true, payments: true } }) : null;
+  const svc = resolvePaymentDept(existingInv ? existingInv.items : quote.items, existingInv ? existingInv.payments : [], d.dept, Number(pending.amount));
+  if ("error" in svc) return res.status(400).json({ error: svc.error });
 
   const date = new Date(d.date);
   assertReceivedDate(date);
@@ -286,7 +291,7 @@ export const approveQuotePendingPayment: RequestHandler = asyncHandler(async (re
     }
 
     const payment = await tx.invoicePayment.create({
-      data: { invoiceId, amount: pending.amount, paidDate: date, accountId: d.accountId, note: `Quote ${quote.quoteCode} — payment confirmed by Finance`, recordedBy: req.user!.sub },
+      data: { invoiceId, amount: pending.amount, paidDate: date, accountId: d.accountId, note: `Quote ${quote.quoteCode} — payment confirmed by Finance`, recordedBy: req.user!.sub, dept: svc.dept, deptSplit: svc.deptSplit ?? undefined },
     });
     await recordBankTxn(tx, { accountId: d.accountId, date, type: "CREDIT", amount: Number(pending.amount), note: `Invoice from quote ${quote.quoteCode}`, refType: "INVOICE_PAYMENT", refId: payment.id });
 
@@ -311,7 +316,7 @@ export const approveQuotePendingPayment: RequestHandler = asyncHandler(async (re
     return { payment, commission, salesBonus, invoiceId, clientId, balance };
   });
 
-  await recordAudit({ userId: req.user!.sub, action: "CRM_QUOTE_PAYMENT_APPROVED", entityType: "Quote", entityId: quoteId, afterData: { pendingId, amount: pending.amount, receivedDate: d.date, salesReportedDate: pending.paymentDate.toISOString().slice(0, 10) }, ipAddress: req.ip, userAgent: req.headers["user-agent"] ?? null });
+  await recordAudit({ userId: req.user!.sub, action: "CRM_QUOTE_PAYMENT_APPROVED", entityType: "Quote", entityId: quoteId, afterData: { pendingId, amount: pending.amount, dept: svc.label, receivedDate: d.date, salesReportedDate: pending.paymentDate.toISOString().slice(0, 10) }, ipAddress: req.ip, userAgent: req.headers["user-agent"] ?? null });
   res.status(201).json(result);
 });
 

@@ -1,4 +1,5 @@
 import { RequestHandler } from "express";
+import { paymentShare, deptBalance } from "../../services/finance/paymentDept";
 import { z } from "zod";
 import { prisma } from "../../db/prisma";
 import { asyncHandler } from "../../utils/asyncHandler";
@@ -96,11 +97,9 @@ async function revenueFor(dept: string, month: string) {
     if (total <= 0) continue;
     const share = inv.items.filter((it) => it.dept === dept).reduce((s, it) => s + num(it.amount), 0);
     if (!share) continue;
-    const frac = share / total;
     if (inv.issuedAt.toISOString().slice(0, 7) === month) billed += share;
-    inv.payments.filter((p) => p.paidDate.toISOString().slice(0, 7) === month).forEach((p) => { collected += num(p.amount) * frac; });
-    const paid = inv.payments.reduce((s, p) => s + num(p.amount), 0);
-    outstanding += Math.max(0, total - paid) * frac;
+    inv.payments.filter((p) => p.paidDate.toISOString().slice(0, 7) === month).forEach((p) => { collected += paymentShare(inv.items, p, dept); });
+    outstanding += deptBalance(inv.items, inv.payments, dept);
   }
   return { billed: Math.round(billed), collected: Math.round(collected), outstanding: Math.round(outstanding) };
 }

@@ -1058,7 +1058,49 @@ function invoiceTotal(inv){ return (inv.items||[]).reduce((s,i)=>s+i.amount,0); 
 function invoicePaid(inv, asOf){ return (inv.payments||[]).filter(p=>!asOf||p.date<=asOf).reduce((s,p)=>s+p.amount,0); }
 function invoiceBalance(inv, asOf){ return Math.max(0, invoiceTotal(inv) - invoicePaid(inv, asOf)); }
 function invoicePendingAmount(inv){ return (inv.pendingPayments||[]).filter(p=>!p.approved).reduce((s,p)=>s+p.amount,0); }
-function invoiceStatus(inv){
+/* Which service a payment is for (same rule as server/src/services/finance/paymentDept.ts): a tagged payment counts in
+   full for its service; an older untagged one is split across the invoice's services by line amount. */
+function invDepts(items){ return [...new Set((items||[]).map(i=>i.dept))]; }
+function payShare(items, p, dept){
+  if(p.deptSplit) return Number(p.deptSplit[dept])||0;
+  if(p.dept && items.some(i=>i.dept===p.dept)) return p.dept===dept ? p.amount : 0;
+  const total = items.reduce((s,i)=>s+i.amount,0);
+  return total>0 ? p.amount * items.filter(i=>i.dept===dept).reduce((s,i)=>s+i.amount,0) / total : 0;
+}
+function invDeptBalance(items, payments, dept){
+  const line = items.filter(i=>i.dept===dept).reduce((s,i)=>s+i.amount,0);
+  return Math.max(0, line - (payments||[]).reduce((s,p)=>s+payShare(items,p,dept),0));
+}
+// The "which service is this payment for?" field. Hidden (and filled in) when there's only one service. With several,
+// "All services" shares the payment by what each still owes — picked by itself when the amount covers the full balance.
+// Call wirePayService(form) after the modal opens so the pick and the split follow the amount typed.
+function payServiceField(items, payments, selected, amount){
+  const ds = invDepts(items);
+  if(ds.length<=1) return `<input type="hidden" name="dept" value="${esc(ds[0]||'')}">`;
+  const bal = d => invDeptBalance(items, payments, d);
+  const full = ds.reduce((t,d)=>t+bal(d),0);
+  const pick = selected==='ALL' || (selected && ds.includes(selected)) ? selected : (amount!=null && amount>=full-0.5 ? 'ALL' : (ds.find(d=>bal(d)>0) || ds[0]));
+  const split = JSON.stringify(Object.fromEntries(ds.map(d=>[d, Math.round(bal(d))])));
+  return `<div><label class="field-label">Which service is this payment for?</label><select class="field-input" name="dept" required data-full="${Math.round(full)}" data-split="${esc(split)}" data-amount="${amount!=null?amount:''}">
+    <option value="ALL" ${pick==='ALL'?'selected':''}>All services · ${inr(Math.round(full))} still owed</option>
+    ${ds.map(d=>`<option value="${esc(d)}" ${d===pick?'selected':''}>${esc(d)} · ${inr(Math.round(bal(d)))} still owed</option>`).join('')}</select>
+    <div class="sub pay-svc-hint" style="margin-top:4px;"></div></div>`;
+}
+function wirePayService(form){
+  const sel = form && form.querySelector('select[name="dept"][data-split]'); if(!sel) return;
+  const amt = form.elements.amount, full = Number(sel.dataset.full)||0, owed = JSON.parse(sel.dataset.split||'{}'), hint = sel.parentElement.querySelector('.pay-svc-hint');
+  let picked = false;
+  const amount = () => amt ? (Number(amt.value)||0) : (Number(sel.dataset.amount)||0);
+  const upd = () => {
+    const a = amount();
+    if(!picked && amt){ if(a>=full-0.5 && full>0) sel.value = 'ALL'; else if(sel.value==='ALL') sel.value = Object.keys(owed).find(d=>owed[d]>0) || sel.options[1].value; }
+    if(sel.value==='ALL'){ const parts = Object.entries(owed).filter(([,b])=>b>0).map(([d,b])=>`${esc(d)} ${inr(Math.round(full?a*b/full:0))}`); hint.innerHTML = `Shared by what each service still owes: ${parts.join(' + ')}.`; }
+    else hint.textContent = `The whole payment counts toward ${sel.value}'s revenue and target.`;
+  };
+  sel.addEventListener('change', ()=>{ picked = true; upd(); });
+  if(amt) amt.addEventListener('input', upd);
+  upd();
+}function invoiceStatus(inv){
   const paid = invoicePaid(inv), bal = invoiceBalance(inv);
   if(bal<=0) return "Paid";
   if(paid>0) return "Partially Paid";
@@ -1094,8 +1136,8 @@ function mapInvoice(i){
     id: i.id, clientId: i.clientId, invoiceNo: i.invoiceNo,
     items: i.items.map(it=>({dept: it.dept, amount: Number(it.amount)})),
     issued: isoDate(i.issuedAt), due: isoDate(i.dueAt),
-    payments: i.payments.map(p=>({id:p.id, amount:Number(p.amount), date:isoDate(p.paidDate), accountId:p.accountId, note:p.note, upsellAmount:Number(p.upsellAmount||0)})),
-    pendingPayments: i.pendingPayments.map(p=>({id:p.id, amount:Number(p.amount), date:isoDate(p.paymentDate), salesPerson:p.salesPerson, note:p.note, upsellAmount:Number(p.upsellAmount||0), approved:p.approved, approvedDate:p.approvedAt?isoDate(p.approvedAt):undefined})),
+    payments: i.payments.map(p=>({id:p.id, amount:Number(p.amount), date:isoDate(p.paidDate), accountId:p.accountId, note:p.note, upsellAmount:Number(p.upsellAmount||0), dept:p.dept||null, deptSplit:p.deptSplit||null})),
+    pendingPayments: i.pendingPayments.map(p=>({id:p.id, amount:Number(p.amount), date:isoDate(p.paymentDate), salesPerson:p.salesPerson, note:p.note, upsellAmount:Number(p.upsellAmount||0), dept:p.dept||null, approved:p.approved, approvedDate:p.approvedAt?isoDate(p.approvedAt):undefined})),
   };
 }
 function mapPayable(p){
@@ -10183,7 +10225,7 @@ function acctPendingReceipts(){
           const party = quoteParty(r.q);
           return `<tr><td class="mono">${esc(r.q.title)}<div class="subtext">Quote</div></td><td class="muted">${party.kind==='client'?clientLink(party.id):esc(party.name)}${party.kind==='lead'?' '+pill('Lead','blue'):''}</td><td class="num mono">${inr(r.p.amount)}</td><td class="num mono">${inr(quoteTotal(r.q))}</td><td class="muted">${esc(r.q.createdBy)}</td><td class="muted">${esc(r.p.note||'—')} · ${fmtDateShort(r.p.date)}</td><td><div style="display:flex;gap:6px;justify-content:flex-end;"><button class="btn btn-sm primary" onclick="openApproveQuotePayment('${r.q.id}',${r.idx})"><svg class="icon" style="width:12px;height:12px"><use href="#i-check"/></svg>Approve</button><button class="btn btn-sm ghost" onclick="openConfirmDeleteReceipt('quote','${r.q.id}','${r.p.id}')" title="Discard"><svg class="icon" style="width:12px;height:12px"><use href="#i-x"/></svg></button></div></td></tr>`;
         }
-        return `<tr><td class="mono">${esc(r.inv.invoiceNo)}<div class="subtext">Invoice${r.p.upsellAmount>0?' '+pill('Upsell '+inr(r.p.upsellAmount),'blue'):''}</div></td><td class="muted">${clientLink(r.inv.clientId)}</td><td class="num mono">${inr(r.p.amount)}</td><td class="num mono">${inr(invoiceBalance(r.inv))}</td><td class="muted">${esc(r.p.salesPerson||'—')}</td><td class="muted">${esc(r.p.note||'—')} · ${fmtDateShort(r.p.date)}</td><td><div style="display:flex;gap:6px;justify-content:flex-end;"><button class="btn btn-sm primary" onclick="openApproveInvoicePayment('${r.inv.id}',${r.idx})"><svg class="icon" style="width:12px;height:12px"><use href="#i-check"/></svg>Approve</button><button class="btn btn-sm ghost" onclick="openConfirmDeleteReceipt('invoice','${r.inv.id}','${r.p.id}')" title="Discard"><svg class="icon" style="width:12px;height:12px"><use href="#i-x"/></svg></button></div></td></tr>`;
+        return `<tr><td class="mono">${esc(r.inv.invoiceNo)}<div class="subtext">Invoice${r.p.upsellAmount>0?' '+pill('Upsell '+inr(r.p.upsellAmount),'blue'):''}</div></td><td class="muted">${clientLink(r.inv.clientId)}${invDepts(r.inv.items).length>1?`<div class="subtext">${r.p.dept==='ALL'?'For all services':r.p.dept?'For '+esc(r.p.dept):'Service not picked yet'}</div>`:''}</td><td class="num mono">${inr(r.p.amount)}</td><td class="num mono">${inr(invoiceBalance(r.inv))}</td><td class="muted">${esc(r.p.salesPerson||'—')}</td><td class="muted">${esc(r.p.note||'—')} · ${fmtDateShort(r.p.date)}</td><td><div style="display:flex;gap:6px;justify-content:flex-end;"><button class="btn btn-sm primary" onclick="openApproveInvoicePayment('${r.inv.id}',${r.idx})"><svg class="icon" style="width:12px;height:12px"><use href="#i-check"/></svg>Approve</button><button class="btn btn-sm ghost" onclick="openConfirmDeleteReceipt('invoice','${r.inv.id}','${r.p.id}')" title="Discard"><svg class="icon" style="width:12px;height:12px"><use href="#i-x"/></svg></button></div></td></tr>`;
       }).join(""):`<tr><td colspan="7"><div class="empty">${receiptsFiltered()?'No pending payments match these filters.':'Nothing waiting on Finance right now.'}</div></td></tr>`}</tbody>
     </table></div>
   </div>`;
@@ -10524,11 +10566,13 @@ function openRecordInvoicePayment(id){
         <div><label class="field-label">Amount received (₹)</label><input class="field-input" type="number" name="amount" min="1" max="${bal}" step="1" required value="${bal}"></div>
         <div><label class="field-label">Date</label><input class="field-input" type="date" name="date" value="${TODAY}" required></div>
       </div>
+      ${payServiceField(inv.items, inv.payments, null, bal)}
       <div><label class="field-label">Credited to account</label><select class="field-input" name="accountId">${bankAccounts.map(b=>`<option value="${b.id}">${esc(b.name)}</option>`).join('')}</select></div>
       <div><label class="field-label">Note (optional)</label><input class="field-input" name="note" placeholder="e.g. Partial payment, UPI transfer"></div>
     </div>
     <div class="modal-foot"><div></div><div style="display:flex;gap:8px;"><button type="button" class="btn ghost" onclick="closeModal()">Cancel</button><button type="submit" class="btn primary">Record payment</button></div></div>
     </form>`);
+  wirePayService(document.getElementById("f-inv-payment"));
   document.getElementById("f-inv-payment").addEventListener("submit", async e=>{
     e.preventDefault();
     const f = new FormData(e.target);
@@ -10536,7 +10580,7 @@ function openRecordInvoicePayment(id){
     const accountId = f.get("accountId"), date = f.get("date");
     const note = f.get("note").trim() || (amount>=bal?"Full settlement":"Partial payment");
     try{
-      await apiJson(`/api/finance/invoices/${id}/payments`, { method:"POST", headers:{"Content-Type":"application/json"}, body: JSON.stringify({ amount, paidDate:date, accountId, note }) });
+      await apiJson(`/api/finance/invoices/${id}/payments`, { method:"POST", headers:{"Content-Type":"application/json"}, body: JSON.stringify({ amount, paidDate:date, accountId, note, dept:f.get("dept")||undefined }) });
       await Promise.all([loadInvoices(), loadBankAccounts(), refreshFinanceReports(), loadApprovedReceipts()]);
       toast("Payment recorded"); closeModal(); render();
     }catch(err){ toast(err.message || "Couldn't record payment"); }
@@ -10560,6 +10604,7 @@ function openSubmitInvoicePayment(id){
         <div><label class="field-label">Amount collected (₹)</label><input class="field-input" type="number" name="amount" min="1" max="${bal}" step="1" required value="${bal}"></div>
         <div><label class="field-label">Payment date</label><input class="field-input" type="date" name="paymentDate" value="${TODAY}" required></div>
       </div>
+      ${payServiceField(inv.items, inv.payments, null, bal)}
       <div><label class="field-label">Collected by</label><select class="field-input" name="salesPerson">${salesOptions}</select></div>
       <div style="display:flex;flex-direction:column;gap:8px;">
         <label style="display:flex;gap:8px;align-items:flex-start;font-size:13px;cursor:pointer;"><input type="checkbox" name="isUpsell" id="sp-upsell-on" style="margin-top:3px;"><span><b>Part of this is an upsell</b><span class="faint"> — an extra sale to an existing client, included in the amount above. Finance and reports will see it tagged. Commission is not affected.</span></span></label>
@@ -10575,6 +10620,7 @@ function openSubmitInvoicePayment(id){
     document.getElementById("sp-upsell-hint").textContent = up>0 ? `${inr(up)} upsell + ${inr(Math.max(0,amt-up))} regular = ${inr(amt)} collected` : `Out of the ${inr(amt)} collected`; };
   document.getElementById("sp-upsell-on").addEventListener("change", ev=>{ document.getElementById("sp-upsell-box").style.display = ev.target.checked ? "" : "none"; if(ev.target.checked) spForm.elements.upsellAmount.focus(); spHint(); });
   spForm.elements.amount.addEventListener("input", spHint); spForm.elements.upsellAmount.addEventListener("input", spHint); spHint();
+  wirePayService(document.getElementById("f-submit-invoice-payment"));
   document.getElementById("f-submit-invoice-payment").addEventListener("submit", async e=>{
     e.preventDefault();
     const f = new FormData(e.target);
@@ -10583,7 +10629,7 @@ function openSubmitInvoicePayment(id){
     if(f.get("isUpsell")==="on" && upsellAmount<=0){ toast("Enter how much of the payment is upsell"); return; }
     if(upsellAmount>amount){ toast("The upsell part can't be more than the amount collected ("+inr(amount)+")"); return; }
     try{
-      await apiJson(`/api/finance/invoices/${id}/pending-payments`, { method:"POST", headers:{"Content-Type":"application/json"}, body: JSON.stringify({ amount, paymentDate:f.get("paymentDate"), note:f.get("note").trim()||"Sales confirmed payment", salesPerson:f.get("salesPerson"), upsellAmount }) });
+      await apiJson(`/api/finance/invoices/${id}/pending-payments`, { method:"POST", headers:{"Content-Type":"application/json"}, body: JSON.stringify({ amount, paymentDate:f.get("paymentDate"), note:f.get("note").trim()||"Sales confirmed payment", salesPerson:f.get("salesPerson"), upsellAmount, dept:f.get("dept")||undefined }) });
       await loadInvoices();
       toast("Sent to Finance for confirmation"); closeModal(); render();
     }catch(err){ toast(err.message || "Couldn't submit payment"); }
@@ -10612,6 +10658,7 @@ function openApproveInvoicePayment(id, idx){
         <div><label class="field-label">Credited to account</label><select class="field-input" name="accountId">${bankAccounts.map(b=>`<option value="${b.id}">${esc(b.name)}</option>`).join('')}</select></div>
         <div><label class="field-label">Date received</label><input class="field-input" type="date" name="date" value="${payment.date||TODAY}" max="${TODAY}" required><div class="sub" style="margin-top:4px;">The day the money reached the account — decides which month the sale, bonus and commission count in.</div></div>
       </div>
+      ${payServiceField(inv.items, inv.payments, payment.dept, payment.amount)}
       ${payment.salesPerson?`<div class="field-row">
         <div><label class="field-label">Salesperson</label><input class="field-input" value="${esc(payment.salesPerson)}" disabled></div>
         <div><label class="field-label">Commission %</label><input class="field-input" type="number" name="commissionRate" min="0" max="100" step="0.1" value="${SALES_COMMISSION_RATE*100}" data-amount="${payment.amount-(payment.upsellAmount||0)}" oninput="updateCommissionPreview(this)" required><div class="sub" style="margin-top:4px;"><span id="commission-amount-preview">${inr(Math.round((payment.amount-(payment.upsellAmount||0))*SALES_COMMISSION_RATE))}</span> commission</div></div>
@@ -10619,13 +10666,14 @@ function openApproveInvoicePayment(id, idx){
     </div>
     <div class="modal-foot"><div></div><div style="display:flex;gap:8px;"><button type="button" class="btn ghost" onclick="closeModal()">Cancel</button><button type="submit" class="btn primary">Approve &amp; confirm</button></div></div>
     </form>`);
+  wirePayService(document.getElementById("f-approve-invoice-payment"));
   document.getElementById("f-approve-invoice-payment").addEventListener("submit", async e=>{
     e.preventDefault();
     const f = new FormData(e.target);
     const accountId = f.get("accountId"), date = f.get("date");
     const commissionRate = payment.salesPerson ? Number(f.get("commissionRate")) : undefined;
     try{
-      await apiJson(`/api/finance/invoices/${id}/pending-payments/${payment.id}/approve`, { method:"POST", headers:{"Content-Type":"application/json"}, body: JSON.stringify({ accountId, date, commissionRate }) });
+      await apiJson(`/api/finance/invoices/${id}/pending-payments/${payment.id}/approve`, { method:"POST", headers:{"Content-Type":"application/json"}, body: JSON.stringify({ accountId, date, commissionRate, dept:f.get("dept")||undefined }) });
       await Promise.all([loadInvoices(), loadBankAccounts(), loadPayables(), refreshFinanceReports(), loadApprovedReceipts()]);
       const updated = invoices.find(x=>x.id===id);
       const commissionAmount = payment.salesPerson ? Math.round((payment.amount-(payment.upsellAmount||0)) * (commissionRate/100)) : 0;
@@ -10905,6 +10953,7 @@ function openApproveQuotePayment(quoteId, idx){
         <div><label class="field-label">Credited to account</label><select class="field-input" name="accountId">${bankAccounts.map(b=>`<option value="${b.id}">${esc(b.name)}</option>`).join('')}</select></div>
         <div><label class="field-label">Date received</label><input class="field-input" type="date" name="date" value="${payment.date||TODAY}" max="${TODAY}" required><div class="sub" style="margin-top:4px;">The day the money reached the account — decides which month the sale, bonus and commission count in.</div></div>
       </div>
+      ${(()=>{ const inv = q.invoiceId && invoices.find(x=>x.id===q.invoiceId); return inv ? payServiceField(inv.items, inv.payments, null, payment.amount) : payServiceField(q.items, [], null, payment.amount); })()}
       ${q.createdBy?`<div class="field-row">
         <div><label class="field-label">Salesperson</label><input class="field-input" value="${esc(q.createdBy)}" disabled></div>
         <div><label class="field-label">Commission %</label><input class="field-input" type="number" name="commissionRate" min="0" max="100" step="0.1" value="${SALES_COMMISSION_RATE*100}" data-amount="${payment.amount}" oninput="updateCommissionPreview(this)" required><div class="sub" style="margin-top:4px;"><span id="commission-amount-preview">${inr(Math.round(payment.amount*SALES_COMMISSION_RATE))}</span> commission</div></div>
@@ -10912,6 +10961,7 @@ function openApproveQuotePayment(quoteId, idx){
     </div>
     <div class="modal-foot"><div></div><div style="display:flex;gap:8px;"><button type="button" class="btn ghost" onclick="closeModal()">Cancel</button><button type="submit" class="btn primary">Approve &amp; confirm</button></div></div>
     </form>`);
+  wirePayService(document.getElementById("f-approve-quote-payment"));
   document.getElementById("f-approve-quote-payment").addEventListener("submit", async e=>{
     e.preventDefault();
     const f = new FormData(e.target);
@@ -10926,7 +10976,7 @@ function openApproveQuotePayment(quoteId, idx){
     try{
       const wasLead = !q.clientId && q.leadId;
       const leadName = wasLead ? (leadById(q.leadId)||{}).name : null;
-      const result = await apiJson(`/api/crm/quotes/${quoteId}/pending-payments/${payment.id}/approve`, { method:"POST", headers:{"Content-Type":"application/json"}, body: JSON.stringify({ accountId, date, commissionRate }) });
+      const result = await apiJson(`/api/crm/quotes/${quoteId}/pending-payments/${payment.id}/approve`, { method:"POST", headers:{"Content-Type":"application/json"}, body: JSON.stringify({ accountId, date, commissionRate, dept:f.get("dept")||undefined }) });
       await Promise.all([loadQuotes(), loadClients(), loadLeads(), loadInvoices(), loadPayables(), loadBankAccounts(), refreshFinanceReports(), loadApprovedReceipts()]);
       const commissionAmount = q.createdBy ? Math.round(payment.amount * (commissionRate/100)) : 0;
       toast("Payment approved"+(result.balance<=0?" — quote fully invoiced":" — "+inr(result.balance)+" still outstanding")+(wasLead?" · "+leadName+" is now a client":"")+(commissionAmount>0?" · "+inr(commissionAmount)+" commission credited to "+q.createdBy:""));
