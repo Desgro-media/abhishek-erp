@@ -291,7 +291,7 @@ export const approveQuotePendingPayment: RequestHandler = asyncHandler(async (re
     }
 
     const payment = await tx.invoicePayment.create({
-      data: { invoiceId, amount: pending.amount, paidDate: date, accountId: d.accountId, note: `Quote ${quote.quoteCode} — payment confirmed by Finance`, recordedBy: req.user!.sub, dept: svc.dept },
+      data: { invoiceId, amount: pending.amount, paidDate: date, accountId: d.accountId, note: `Quote ${quote.quoteCode} — payment confirmed by Finance`, recordedBy: req.user!.sub, dept: svc.dept, deptSplit: svc.deptSplit ?? undefined },
     });
     await recordBankTxn(tx, { accountId: d.accountId, date, type: "CREDIT", amount: Number(pending.amount), note: `Invoice from quote ${quote.quoteCode}`, refType: "INVOICE_PAYMENT", refId: payment.id });
 
@@ -316,7 +316,7 @@ export const approveQuotePendingPayment: RequestHandler = asyncHandler(async (re
     return { payment, commission, salesBonus, invoiceId, clientId, balance };
   });
 
-  await recordAudit({ userId: req.user!.sub, action: "CRM_QUOTE_PAYMENT_APPROVED", entityType: "Quote", entityId: quoteId, afterData: { pendingId, amount: pending.amount, dept: svc.dept, receivedDate: d.date, salesReportedDate: pending.paymentDate.toISOString().slice(0, 10) }, ipAddress: req.ip, userAgent: req.headers["user-agent"] ?? null });
+  await recordAudit({ userId: req.user!.sub, action: "CRM_QUOTE_PAYMENT_APPROVED", entityType: "Quote", entityId: quoteId, afterData: { pendingId, amount: pending.amount, dept: svc.label, receivedDate: d.date, salesReportedDate: pending.paymentDate.toISOString().slice(0, 10) }, ipAddress: req.ip, userAgent: req.headers["user-agent"] ?? null });
   res.status(201).json(result);
 });
 
