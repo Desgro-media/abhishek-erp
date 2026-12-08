@@ -73,6 +73,7 @@ export const quoteApprovalSchema = z.object({
   accountId: z.string().uuid(),
   date: dateStr, // date received — set/confirmed by Finance, see invoicePendingApprovalSchema
   commissionRate: z.number().min(0).max(100).optional(),
+  dept: z.string().trim().min(1).max(80).optional(), // the service this payment is for — see services/finance/paymentDept.ts
 });
 export const quoteConvertSchema = z.object({
   issuedAt: dateStr,

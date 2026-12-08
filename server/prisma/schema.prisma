@@ -654,6 +654,9 @@ model InvoicePayment {
   recordedBy   String?     @map("recorded_by")
   // How much of this payment Sales tagged as upsell (an extra sale to an existing client). Reporting only.
   upsellAmount Decimal     @default(0) @map("upsell_amount") @db.Decimal(12, 2)
+  // The service (department) this payment was for — counts in full for that department. Null = recorded before
+  // payments were tagged: split across the invoice's services by line amount (see services/finance/paymentDept.ts).
+  dept         String?
   createdAt    DateTime    @default(now()) @map("created_at")
 
   // Commission / sales-bonus payables this payment generated — see Payable.sourcePaymentId.
@@ -677,6 +680,7 @@ model InvoicePendingPayment {
   note           String?
   approved       Boolean   @default(false)
   upsellAmount   Decimal   @default(0) @map("upsell_amount") @db.Decimal(12, 2)
+  dept           String? // the service Sales says this is for; Finance confirms or changes it on approval
   approvedAt     DateTime? @map("approved_at")
   invoicePayment String?   @map("invoice_payment_id") // set once approved, points at the resulting InvoicePayment.id
   createdAt      DateTime  @default(now()) @map("created_at")

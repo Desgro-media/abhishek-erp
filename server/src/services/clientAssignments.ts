@@ -1,4 +1,5 @@
 import { prisma } from "../db/prisma";
+import { paymentShare, deptBalance } from "./finance/paymentDept";
 
 /* Who handles a client in a service department. A client can have several handlers in a department.
 
@@ -72,7 +73,7 @@ export async function setHandlers(dept: string, clientId: string, employeeIds: s
 }
 
 /* A department's share of invoices, per client: billed (issued that month), received (payments that month) and still
-   outstanding — each invoice split across its department-tagged line items, as on the department page. */
+   outstanding — a payment counts for the service it was paid for (older untagged ones split by line amount). */
 export type Money = { billed: number; collected: number; outstanding: number };
 export async function revenueByClient(dept: string, month: string, clientIds?: string[]): Promise<Map<string, Money>> {
   const invoices = await prisma.invoice.findMany({ where: { items: { some: { dept } }, ...(clientIds ? { clientId: { in: clientIds } } : {}) }, include: { items: true, payments: true } });
@@ -82,11 +83,10 @@ export async function revenueByClient(dept: string, month: string, clientIds?: s
     if (total <= 0) continue;
     const share = inv.items.filter((it) => it.dept === dept).reduce((s, it) => s + Number(it.amount), 0);
     if (!share) continue;
-    const frac = share / total;
     const m = out.get(inv.clientId) ?? { billed: 0, collected: 0, outstanding: 0 };
     if (inv.issuedAt.toISOString().slice(0, 7) === month) m.billed += share;
-    inv.payments.filter((p) => p.paidDate.toISOString().slice(0, 7) === month).forEach((p) => { m.collected += Number(p.amount) * frac; });
-    m.outstanding += Math.max(0, total - inv.payments.reduce((s, p) => s + Number(p.amount), 0)) * frac;
+    inv.payments.filter((p) => p.paidDate.toISOString().slice(0, 7) === month).forEach((p) => { m.collected += paymentShare(inv.items, p, dept); });
+    m.outstanding += deptBalance(inv.items, inv.payments, dept);
     out.set(inv.clientId, m);
   }
   out.forEach((m) => { m.billed = Math.round(m.billed); m.collected = Math.round(m.collected); m.outstanding = Math.round(m.outstanding); });

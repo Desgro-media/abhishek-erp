@@ -12,6 +12,7 @@ import { createSalesBonusIfCrossed } from "../../services/finance/salesTarget";
 import { createUpsellPayablesIfFullyPaid } from "../../services/finance/upsell";
 import { assertReceivedDate, lockUnapprovedPending } from "../../services/finance/pendingPayment";
 import { carryLeadAdvances } from "../../services/leadPayments";
+import { resolvePaymentDept } from "../../services/finance/paymentDept";
 import {
   invoiceCreateSchema,
   invoiceUpdateSchema,
@@ -118,10 +119,12 @@ export const recordInvoicePayment: RequestHandler = asyncHandler(async (req, res
   if (!invoice) return res.status(404).json({ error: "Invoice not found" });
   const balance = invoiceTotal(invoice.items) - sumAmounts(invoice.payments);
   if (d.amount > balance + 0.01) return res.status(400).json({ error: "Amount exceeds the remaining balance" });
+  const svc = resolvePaymentDept(invoice.items, invoice.payments, d.dept, d.amount);
+  if ("error" in svc) return res.status(400).json({ error: svc.error });
 
   const payment = await prisma.$transaction(async (tx) => {
     const p = await tx.invoicePayment.create({
-      data: { invoiceId, amount: d.amount, paidDate: new Date(d.paidDate), accountId: d.accountId, note: d.note, recordedBy: req.user!.sub },
+      data: { invoiceId, amount: d.amount, paidDate: new Date(d.paidDate), accountId: d.accountId, note: d.note, recordedBy: req.user!.sub, dept: svc.dept },
     });
     await recordBankTxn(tx, { accountId: d.accountId, date: new Date(d.paidDate), type: "CREDIT", amount: d.amount, note: `Invoice ${invoice.invoiceNo}`, refType: "INVOICE_PAYMENT", refId: p.id });
     return p;
@@ -139,17 +142,20 @@ export const submitPendingPayment: RequestHandler = asyncHandler(async (req, res
   const d = parsed.data;
   const invoiceId = req.params.id;
 
-  const invoice = await prisma.invoice.findUnique({ where: { id: invoiceId } });
+  const invoice = await prisma.invoice.findUnique({ where: { id: invoiceId }, include: { items: true, payments: true } });
   if (!invoice) return res.status(404).json({ error: "Invoice not found" });
+  // Sales says which service the money is for (needed when the invoice has several); Finance can change it on approval.
+  const svc = resolvePaymentDept(invoice.items, invoice.payments, d.dept, d.amount);
+  if ("error" in svc) return res.status(400).json({ error: svc.error });
 
   const upsellAmount = d.upsellAmount ?? 0;
   if (upsellAmount > d.amount) return res.status(400).json({ error: "The upsell part can't be more than the payment amount" });
   const salesPerson = isFinanceAdmin(req.user?.roles) ? d.salesPerson : req.user!.name;
   const pending = await prisma.invoicePendingPayment.create({
-    data: { invoiceId, amount: d.amount, paymentDate: new Date(d.paymentDate), salesPerson, note: d.note, upsellAmount },
+    data: { invoiceId, amount: d.amount, paymentDate: new Date(d.paymentDate), salesPerson, note: d.note, upsellAmount, dept: svc.dept },
   });
 
-  await recordAudit({ userId: req.user!.sub, action: "FIN_INVOICE_PAYMENT_SUBMITTED", entityType: "Invoice", entityId: invoiceId, afterData: { amount: d.amount, salesPerson, upsellAmount } });
+  await recordAudit({ userId: req.user!.sub, action: "FIN_INVOICE_PAYMENT_SUBMITTED", entityType: "Invoice", entityId: invoiceId, afterData: { amount: d.amount, salesPerson, upsellAmount, dept: svc.dept } });
   res.status(201).json({ pending });
 });
 
@@ -182,11 +188,14 @@ export const approvePendingPayment: RequestHandler = asyncHandler(async (req, re
   const { id: invoiceId, pendingId } = req.params;
 
   const [invoice, pending] = await Promise.all([
-    prisma.invoice.findUnique({ where: { id: invoiceId } }),
+    prisma.invoice.findUnique({ where: { id: invoiceId }, include: { items: true, payments: true } }),
     prisma.invoicePendingPayment.findUnique({ where: { id: pendingId } }),
   ]);
   if (!invoice || !pending || pending.invoiceId !== invoiceId) return res.status(404).json({ error: "Pending payment not found" });
   if (pending.approved) return res.status(409).json({ error: "Already approved" });
+  // Finance confirms the service (Sales' pick, or theirs — e.g. a lead's advance carried over has none yet).
+  const svc = resolvePaymentDept(invoice.items, invoice.payments, d.dept ?? pending.dept, Number(pending.amount));
+  if ("error" in svc) return res.status(400).json({ error: svc.error });
 
   const date = new Date(d.date);
   assertReceivedDate(date);
@@ -194,7 +203,7 @@ export const approvePendingPayment: RequestHandler = asyncHandler(async (req, re
   const result = await prisma.$transaction(async (tx) => {
     await lockUnapprovedPending(tx, "invoice_pending_payments", pendingId);
     const payment = await tx.invoicePayment.create({
-      data: { invoiceId, amount: pending.amount, paidDate: date, accountId: d.accountId, note: pending.note ?? undefined, recordedBy: req.user!.sub, upsellAmount: pending.upsellAmount },
+      data: { invoiceId, amount: pending.amount, paidDate: date, accountId: d.accountId, note: pending.note ?? undefined, recordedBy: req.user!.sub, upsellAmount: pending.upsellAmount, dept: svc.dept },
     });
     await recordBankTxn(tx, { accountId: d.accountId, date, type: "CREDIT", amount: Number(pending.amount), note: `Invoice ${invoice.invoiceNo}`, refType: "INVOICE_PAYMENT", refId: payment.id });
     let commission = null;
@@ -208,13 +217,13 @@ export const approvePendingPayment: RequestHandler = asyncHandler(async (req, re
       // monthlyApprovedSales() filters by.
       salesBonus = await createSalesBonusIfCrossed(tx, { salesPerson: pending.salesPerson, paymentAmount: Number(pending.amount), date, sourcePaymentId: payment.id });
     }
-    await tx.invoicePendingPayment.update({ where: { id: pendingId }, data: { approved: true, approvedAt, invoicePayment: payment.id } });
+    await tx.invoicePendingPayment.update({ where: { id: pendingId }, data: { approved: true, approvedAt, invoicePayment: payment.id, dept: svc.dept } });
     // Fully paid now? Then any upsell Sales tagged on this invoice becomes owed to them (after the row above is approved).
     const upsell = await createUpsellPayablesIfFullyPaid(tx, { invoiceId, invoiceNo: invoice.invoiceNo, sourcePaymentId: payment.id, date });
     return { payment, commission, salesBonus, upsell };
   });
 
-  await recordAudit({ userId: req.user!.sub, action: "FIN_INVOICE_PAYMENT_APPROVED", entityType: "Invoice", entityId: invoiceId, afterData: { pendingId, amount: pending.amount, receivedDate: d.date, salesReportedDate: pending.paymentDate.toISOString().slice(0, 10) }, ipAddress: req.ip, userAgent: req.headers["user-agent"] ?? null });
+  await recordAudit({ userId: req.user!.sub, action: "FIN_INVOICE_PAYMENT_APPROVED", entityType: "Invoice", entityId: invoiceId, afterData: { pendingId, amount: pending.amount, dept: svc.dept, receivedDate: d.date, salesReportedDate: pending.paymentDate.toISOString().slice(0, 10) }, ipAddress: req.ip, userAgent: req.headers["user-agent"] ?? null });
   res.status(201).json(result);
 });
 

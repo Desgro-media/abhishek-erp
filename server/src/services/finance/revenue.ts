@@ -1,5 +1,6 @@
 import { prisma } from "../../db/prisma";
 import { invoiceTotal } from "./calc";
+import { paymentByDept } from "./paymentDept";
 
 // Single source of truth for "how much revenue did we actually receive this
 // month" — cash basis, not accrual: only Finance-approved invoice payments
@@ -32,9 +33,7 @@ export async function monthlyApprovedInvoiceRevenue(month: string): Promise<Mont
       const amount = Number(p.amount);
       totalRevenue += amount;
       incomeDetail.push({ invoiceNo: inv.invoiceNo, clientId: inv.clientId, amount, date: p.paidDate });
-      for (const item of inv.items) {
-        byDept.set(item.dept, (byDept.get(item.dept) ?? 0) + amount * (Number(item.amount) / total));
-      }
+      for (const [dept, v] of paymentByDept(inv.items, p)) byDept.set(dept, (byDept.get(dept) ?? 0) + v);
     }
   }
 
