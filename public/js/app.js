@@ -4435,7 +4435,7 @@ const MODULES = [
     {id:"plans", label:"Dept Action Plans", icon:"i-target", when:()=>canSeePlans(currentUser), count:()=>openNeedsInput().length},
     {id:"score", label:"My Score", icon:"i-trend", when:()=>isPmMember(currentUser)},
     {id:"production", label:"My Score", icon:"i-trend", when:()=>isProdMember(currentUser) && !isPmMember(currentUser)},
-    {id:"sales", label:"My Sales", icon:"i-trend", when:()=>isSalesRole(currentUser) && !isLeadershipRole(currentUser)},
+    {id:"sales", label:"My Sales", icon:"i-trend", when:()=>isSalesRole(currentUser) && !isLeadershipRole(currentUser) && !isPmMember(currentUser)},
     {id:"tasks", label:"My Tasks", icon:"i-board", count:()=>currentUser?clientTasks.filter(t=>isMyTask(t) && t.status!=="Done").length+myContentItems.filter(i=>i.stage!=="Published").length:0},
     {id:"attendance", label:"My Attendance", icon:"i-attendance", count:()=>currentUser?leaveRequests.filter(l=>l.empId===currentUser.id && l.status==="Pending").length:0},
     {id:"payroll", label:"My Payroll", icon:"i-wallet", count:()=>currentUser?advances.filter(a=>a.empId===currentUser.id && a.status==="Pending").length + withdrawalRequests.filter(w=>w.empId===currentUser.id && w.status==="Pending").length:0},
@@ -4576,7 +4576,8 @@ function visibleModulesBase(){
     const sales = r.includes('SALES') || r.includes('SALES_HEAD');
     const show = { workspace:true, calendar:true, hr:r.includes('HR'), marketing:r.includes('CONTENT'), sales, clients:sales||r.includes('CLIENTS'), accounts:r.includes('FINANCE') };
     return MODULES.filter(m=>show[m.id]).map(m=>{
-      if(m.id==='workspace' && sales) return {...m, sub:SALES_WORKSPACE_SUB};
+      // A Performance Marketing member with "Marketing and Sales" access keeps their own workspace (My Score), not a salesperson's.
+      if(m.id==='workspace' && sales && !isPmMember(currentUser)) return {...m, sub:SALES_WORKSPACE_SUB};
       // The Content board and Meta Ads are Admin/Content-only on the server, so Marketing only shows for the
       // Content role; without Sales on top, that role gets just the board.
       if(m.id==='marketing' && !sales) return {...m, sub:m.sub.filter(s=>s.id==='content')};
@@ -4599,7 +4600,7 @@ function visibleModulesLegacy(){
   if(currentUser && isSalesRole(currentUser)){
     const order = ['workspace','clients','sales'];
     return order.map(id=>MODULES.find(m=>m.id===id)).filter(Boolean).map(m=>
-      m.id==='workspace' ? {...m, sub:SALES_WORKSPACE_SUB} : m
+      m.id==='workspace' && !isPmMember(currentUser) ? {...m, sub:SALES_WORKSPACE_SUB} : m
     );
   }
   // Content role: only their own HR self-service plus Marketing's Content
@@ -5224,7 +5225,7 @@ function myPmScoreHTML(){
 }
 function workspaceOverview(){
   if(!currentUser) return '';
-  if(isSalesRole(currentUser)) return workspaceOverviewSales() + myTeamHTML();
+  if(isSalesRole(currentUser) && !isPmMember(currentUser)) return workspaceOverviewSales() + myTeamHTML();
   const myTasks = clientTasks.filter(t=>isMyTask(t));
   const openTasks = myTasks.filter(t=>t.status!=="Done");
   const overdueTasks = myTasks.filter(t=>t.status!=="Done" && t.due && t.due<TODAY);
