@@ -7,6 +7,15 @@ import { recordAudit } from "../../services/audit.service";
 import { clientCreateSchema, clientUpdateSchema } from "../../validation/crm.schemas";
 import { nextSequentialCode } from "../../utils/sequentialCode";
 
+// The list of account managers and its first entry (Client.accountManager) are always written together. undefined = the
+// request didn't touch account managers.
+function managerFields(d: { accountManager?: string; accountManagers?: string[] }) {
+  const raw = d.accountManagers ?? (d.accountManager !== undefined ? [d.accountManager] : undefined);
+  if (raw === undefined) return {};
+  const list = [...new Set(raw.map((n) => n.trim()).filter(Boolean))];
+  return { accountManagers: list, accountManager: list[0] ?? null };
+}
+
 async function nextClientCode(): Promise<string> {
   return nextSequentialCode("CLI-", (await prisma.client.findMany({ select: { clientCode: true } })).map((c) => c.clientCode));
 }
@@ -37,7 +46,7 @@ export const createClient: RequestHandler = asyncHandler(async (req, res) => {
   const d = parsed.data;
 
   const client = await prisma.client.create({
-    data: { clientCode: await nextClientCode(), name: d.name, industry: d.industry, city: d.city, services: d.services, accountManager: d.accountManager, salesPerson: d.salesPerson, billingType: d.billingType, onboardedAt: new Date() },
+    data: { clientCode: await nextClientCode(), name: d.name, industry: d.industry, city: d.city, services: d.services, ...managerFields(d), salesPerson: d.salesPerson, billingType: d.billingType, onboardedAt: new Date() },
   });
 
   await autoStartServices(client.id, undefined, req.user!.sub);
@@ -55,7 +64,8 @@ export const updateClient: RequestHandler = asyncHandler(async (req, res) => {
   if (!seesAllClients(req.user?.roles) && existing.salesPerson !== req.user!.name) {
     return res.status(403).json({ error: "Forbidden — not your client" });
   }
-  const client = await prisma.client.update({ where: { id: existing.id }, data: parsed.data });
+  const { accountManagers: _l, accountManager: _f, ...rest } = parsed.data;
+  const client = await prisma.client.update({ where: { id: existing.id }, data: { ...rest, ...managerFields(parsed.data) } });
   const added = client.services.filter((x) => !existing.services.includes(x));
   if (added.length) await autoStartServices(client.id, added, req.user!.sub);
 

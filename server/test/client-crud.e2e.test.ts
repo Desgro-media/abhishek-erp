@@ -104,3 +104,23 @@ test("a client with an invoice or a quote can't be deleted (ledger is append-onl
   assert.match(r2.body.error, /1 quote/);
   assert.ok(await prisma.client.findUnique({ where: { id: withQuote.id } }));
 });
+
+test("a client can have several account managers; the first is also the single accountManager", async () => {
+  const created = await call("POST", "/crm/clients", tok.admin, { name: `Multi AM ${run}`, accountManagers: ["Asha", " Bilal ", "Asha", ""], salesPerson: salesName });
+  assert.equal(created.status, 201);
+  assert.deepEqual(created.body.client.accountManagers, ["Asha", "Bilal"], "trimmed, de-duplicated, blanks dropped");
+  assert.equal(created.body.client.accountManager, "Asha");
+
+  const id = created.body.client.id;
+  const edited = await call("PATCH", `/crm/clients/${id}`, tok.admin, { accountManagers: ["Bilal", "Chitra"] });
+  assert.equal(edited.status, 200);
+  assert.deepEqual(edited.body.client.accountManagers, ["Bilal", "Chitra"]);
+  assert.equal(edited.body.client.accountManager, "Bilal");
+
+  const untouched = await call("PATCH", `/crm/clients/${id}`, tok.admin, { city: "Kochi" });
+  assert.deepEqual(untouched.body.client.accountManagers, ["Bilal", "Chitra"], "an edit that doesn't send managers keeps them");
+
+  const single = await call("PATCH", `/crm/clients/${id}`, tok.admin, { accountManager: "Dev" });
+  assert.deepEqual(single.body.client.accountManagers, ["Dev"], "the old single-field form still works");
+  assert.equal(single.body.client.accountManager, "Dev");
+});

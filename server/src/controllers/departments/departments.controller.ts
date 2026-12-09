@@ -76,7 +76,7 @@ export const setHead: RequestHandler = asyncHandler(async (req, res) => {
 async function clientsFor(dept: string, month: string) {
   return prisma.client.findMany({
     where: { services: { has: dept }, onboardedAt: { lte: monthEnd(month) }, status: "ACTIVE", archivedAt: null },
-    select: { id: true, name: true, accountManager: true },
+    select: { id: true, name: true, accountManager: true, accountManagers: true },
     orderBy: { name: "asc" },
   });
 }
@@ -164,7 +164,7 @@ export const departmentSummary: RequestHandler = asyncHandler(async (req, res) =
         tasksDue: due.length, tasksOnTime: onTime, rating: rated.length ? Math.round((rated.reduce((a, b) => a + b, 0) / rated.length) * 100) / 100 : null,
       };
     }),
-    clients: clients.map((c) => ({ id: c.id, name: c.name, accountManager: c.accountManager ?? "", openTasks: openFor(c.id), rating: ratingOf(c.id), handledBy: handlers.get(c.id)?.[0] ?? null, handlers: handlers.get(c.id) ?? [] })),
+    clients: clients.map((c) => ({ id: c.id, name: c.name, accountManager: (c.accountManagers.length ? c.accountManagers : [c.accountManager ?? ""]).filter(Boolean).join(", "), openTasks: openFor(c.id), rating: ratingOf(c.id), handledBy: handlers.get(c.id)?.[0] ?? null, handlers: handlers.get(c.id) ?? [] })),
     feedback: fbNow.map((f) => ({ id: f.id, client: f.client.name, clientId: f.clientId, rating: f.rating, comment: f.comment, via: f.via, by: f.by, date: f.date.toISOString().slice(0, 10) })),
     insights: {
       now: { clients: clients.length, team: team.length, rating: avgOf(fbNow), feedbacks: fbNow.length, ...(rev ? { paid: rev.collected } : {}) },

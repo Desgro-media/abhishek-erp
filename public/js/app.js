@@ -601,12 +601,23 @@ const QUOTE_STATUS_TO_API = { Draft:"DRAFT", Sent:"SENT", "Submitted to Finance"
 const TASK_STATUS_FROM_API = { TODO:"To Do", IN_PROGRESS:"In Progress", REVIEW:"Review", DONE:"Done" };
 const TASK_STATUS_TO_API = { "To Do":"TODO", "In Progress":"IN_PROGRESS", Review:"REVIEW", Done:"DONE" };
 
+// Checkbox chips for picking a client's account managers (one or more). `cur` = names already picked.
+function accountManagerPicker(cur){
+  const picked = new Set(cur||[]);
+  const pool = assignableEmployees();
+  // Keep anyone already on the client even if they've since left the assignable list.
+  const names = [...pool.map(e=>e.name), ...[...picked].filter(n=>!pool.some(e=>e.name===n))];
+  return `<div class="check-row" style="max-height:170px;overflow:auto;">${names.map(n=>`<label class="check-chip"><input type="checkbox" name="accountManagers" value="${esc(n)}" ${picked.has(n)?'checked':''}>${esc(n)}</label>`).join('')}</div>`;
+}
 function mapClient(c){
   return {
     id: c.id, name: c.name, industry: c.industry||"", city: c.city||"",
     services: c.services||[], status: TITLECASE_FROM_API(c.status),
     billingType: TITLECASE_FROM_API(c.billingType),
-    onboarded: isoDate(c.onboardedAt), accountManager: c.accountManager||"", salesPerson: c.salesPerson||"",
+    onboarded: isoDate(c.onboardedAt),
+    accountManagers: (c.accountManagers&&c.accountManagers.length) ? c.accountManagers : (c.accountManager ? [c.accountManager] : []),
+    accountManager: ((c.accountManagers&&c.accountManagers.length) ? c.accountManagers : (c.accountManager ? [c.accountManager] : [])).join(", "),
+    salesPerson: c.salesPerson||"",
     archivedAt: c.archivedAt ? isoDate(c.archivedAt) : null,
   };
 }
@@ -8219,7 +8230,7 @@ function clientsAll(){
   const live = liveClients();
   const F = clientsFilters;
   const filtered = live.filter(c=>(clientsMonthFilter==='All' || c.onboarded.slice(0,7)===clientsMonthFilter)
-    && (F.manager==='All' || c.accountManager===F.manager)
+    && (F.manager==='All' || c.accountManagers.includes(F.manager))
     && (F.sales==='All' || c.salesPerson===F.sales)
     && (F.service==='All' || (c.services||[]).includes(F.service))
     && (F.status==='All' || c.status===F.status));
@@ -8228,7 +8239,7 @@ function clientsAll(){
   const archived = clients.filter(c=>c.archivedAt).sort((a,b)=>b.archivedAt.localeCompare(a.archivedAt));
   const hidePayment = isStaffRole(currentUser);
   return `
-  <div class="toolbar"><div style="display:flex;gap:14px;flex-wrap:wrap;align-items:center;"><div class="filter-group"><span class="filter-label">Onboarded</span><select class="select-sm" onchange="setClientsMonthFilter(this.value)">${monthFilterOptions(live.map(c=>c.onboarded), clientsMonthFilter)}</select></div>${clientsFilterSelect('Account Manager','manager',distinct(live.map(c=>c.accountManager)))}${clientsFilterSelect('Sales Person','sales',distinct(live.map(c=>c.salesPerson)))}${clientsFilterSelect('Service','service',distinct(live.flatMap(c=>c.services||[])))}${clientsFilterSelect('Status','status',distinct(live.map(c=>c.status)))}${anyFilter?'<button class="btn ghost" onclick="clearClientsFilters()">Clear filters</button>':''}</div><button class="btn primary" onclick="openAddClient()"><svg class="icon" style="width:13px;height:13px"><use href="#i-plus"/></svg>Add client</button></div>
+  <div class="toolbar"><div style="display:flex;gap:14px;flex-wrap:wrap;align-items:center;"><div class="filter-group"><span class="filter-label">Onboarded</span><select class="select-sm" onchange="setClientsMonthFilter(this.value)">${monthFilterOptions(live.map(c=>c.onboarded), clientsMonthFilter)}</select></div>${clientsFilterSelect('Account Manager','manager',distinct(live.flatMap(c=>c.accountManagers)))}${clientsFilterSelect('Sales Person','sales',distinct(live.map(c=>c.salesPerson)))}${clientsFilterSelect('Service','service',distinct(live.flatMap(c=>c.services||[])))}${clientsFilterSelect('Status','status',distinct(live.map(c=>c.status)))}${anyFilter?'<button class="btn ghost" onclick="clearClientsFilters()">Clear filters</button>':''}</div><button class="btn primary" onclick="openAddClient()"><svg class="icon" style="width:13px;height:13px"><use href="#i-plus"/></svg>Add client</button></div>
   <div class="panel">
     <div class="panel-head"><h3>${isSalesViewer?'My clients':'Clients'}</h3><div class="sub">${filtered.length} of ${live.length}${clientsMonthFilter!=='All'?' onboarded in '+monthLabel(clientsMonthFilter):' on record'}${Object.values(F).some(v=>v!=='All')?' · filtered':''}</div></div>
     <div class="table-wrap"><table class="data"><thead><tr><th>Client</th><th>Services</th><th>Account Manager</th><th>Sales Person</th>${hidePayment?'':'<th class="num">Payment Due</th>'}<th>Status</th><th></th></tr></thead>
@@ -8737,7 +8748,7 @@ function openStartCycle(clientId, month){
       <div class="subtext" style="font-size:12px;margin-top:0;">${esc(c.name)}</div>
       <div class="field-row">
         <div><label class="field-label" for="cy-start">Start date</label><input class="field-input" type="date" id="cy-start" name="start" required value="${first}"></div>
-        <div><label class="field-label" for="cy-owner">Assign to</label><select class="field-input" id="cy-owner" name="owner">${activeEmployees().map(e=>`<option ${e.name===c.accountManager?'selected':''}>${esc(e.name)}</option>`).join('')}</select></div>
+        <div><label class="field-label" for="cy-owner">Assign to</label><select class="field-input" id="cy-owner" name="owner">${activeEmployees().map(e=>`<option ${e.name===c.accountManagers[0]?'selected':''}>${esc(e.name)}</option>`).join('')}</select></div>
       </div>
       <label class="check-chip" style="align-self:flex-start;"><input type="checkbox" id="cy-ret" name="retained" ${retained?'checked':''}>Retained client — start from Plan presentation</label>
       <div><span class="field-label">Tasks created in Open</span><div id="cy-preview">${preview(retained)}</div><div class="subtext">Dated back-to-back from the start date; each gets its allowed working days. Set the list in Departments → Marketing Consultation.</div></div>
@@ -8809,7 +8820,7 @@ function clientDetailPage(id){
       <div class="modal-body">
       <div class="field-row cols-3">
         <div><label class="field-label">Status</label><div>${pill(c.status,c.status==='Active'?'pos':c.status==='Paused'?'warn':'neg')}</div></div>
-        <div><label class="field-label">Account Manager</label><div>${esc(c.accountManager)}</div></div>
+        <div><label class="field-label">Account Manager${c.accountManagers.length>1?'s':''}</label><div>${esc(c.accountManager)||'—'}</div></div>
         <div><label class="field-label">Sales Person</label><div>${esc(c.salesPerson)}</div></div>
         <div><label class="field-label">Onboarded</label><div>${fmtDate(c.onboarded)}</div></div>
         <div><label class="field-label">Billing</label><div>${billingType==='Postpaid'?pill('Postpaid','blue'):esc(billingType)}</div></div>
@@ -8857,8 +8868,8 @@ function openEditClient(id){
         <div><label class="field-label">City</label><input class="field-input" name="city" required value="${esc(c.city)}"></div>
       </div>
       <div><label class="field-label">Services</label><div class="check-row">${SERVICE_DEPARTMENTS.map(d=>`<label class="check-chip"><input type="checkbox" name="services" value="${esc(d)}" ${c.services.includes(d)?'checked':''}>${esc(d)}</label>`).join('')}</div></div>
+      <div><label class="field-label">Account Managers <span class="faint" style="text-transform:none;letter-spacing:0;">· pick one or more</span></label>${accountManagerPicker(c.accountManagers)}</div>
       <div class="field-row">
-        <div><label class="field-label">Account Manager</label><select class="field-input" name="accountManager">${assignableEmployees().map(e=>`<option ${e.name===c.accountManager?'selected':''}>${esc(e.name)}</option>`).join('')}</select></div>
         <div><label class="field-label">Sales Person</label><select class="field-input" name="salesPerson">${(()=>{ const pool=assignableEmployees(); const s=pool.filter(e=>e.dept==='Sales'); return (s.length?s:pool).map(e=>`<option ${e.name===c.salesPerson?'selected':''}>${esc(e.name)}</option>`).join(''); })()}</select></div>
       </div>
       <div class="field-row">
@@ -8871,10 +8882,11 @@ function openEditClient(id){
   document.getElementById("f-edit-client").addEventListener("submit", async e=>{
     e.preventDefault();
     const f = new FormData(e.target);
+    if(!f.getAll("accountManagers").length) return toast("Pick at least one account manager");
     try{
       await apiJson(`/api/crm/clients/${id}`, { method:"PATCH", headers:{"Content-Type":"application/json"}, body: JSON.stringify({
         name:f.get("name"), industry:f.get("industry"), city:f.get("city"), services:f.getAll("services"),
-        accountManager:f.get("accountManager")||undefined, salesPerson:f.get("salesPerson")||undefined,
+        accountManagers:f.getAll("accountManagers"), salesPerson:f.get("salesPerson")||undefined,
         status:canArchiveClients()?TITLECASE_TO_API(f.get("status")):undefined, billingType:TITLECASE_TO_API(f.get("billingType")),
       })});
       await loadClients();
@@ -9568,10 +9580,8 @@ function openAddClient(){
         <div><label class="field-label">City</label><input class="field-input" name="city" required placeholder="e.g. Kozhikode, India"></div>
       </div>
       <div><label class="field-label">Services</label><div class="check-row">${SERVICE_DEPARTMENTS.map(d=>`<label class="check-chip"><input type="checkbox" name="services" value="${esc(d)}">${esc(d)}</label>`).join('')}</div></div>
-      <div class="field-row">
-        <div><label class="field-label">Account Manager</label><select class="field-input" name="accountManager">${assignableEmployees().map(e=>`<option>${esc(e.name)}</option>`).join('')}</select></div>
-        <div><label class="field-label">Sales Person</label><select class="field-input" name="salesPerson">${salesTeamOptions()}</select></div>
-      </div>
+      <div><label class="field-label">Account Managers <span class="faint" style="text-transform:none;letter-spacing:0;">· pick one or more</span></label>${accountManagerPicker([])}</div>
+      <div><label class="field-label">Sales Person</label><select class="field-input" name="salesPerson">${salesTeamOptions()}</select></div>
       <div><label class="field-label">Billing</label><select class="field-input" name="billingType"><option value="Prepaid">Prepaid — amount agreed up front</option><option value="Postpaid">Postpaid — amount finalized once work is complete</option></select></div>
     </div>
     <div class="modal-foot"><div></div><div style="display:flex;gap:8px;"><button type="button" class="btn ghost" onclick="closeModal()">Cancel</button><button type="submit" class="btn primary">Add client</button></div></div>
@@ -9579,10 +9589,11 @@ function openAddClient(){
   document.getElementById("f-add-client").addEventListener("submit", async e=>{
     e.preventDefault();
     const f = new FormData(e.target);
+    if(!f.getAll("accountManagers").length) return toast("Pick at least one account manager");
     try{
       await apiJson("/api/crm/clients", { method:"POST", headers:{"Content-Type":"application/json"}, body: JSON.stringify({
         name:f.get("name"), industry:f.get("industry"), city:f.get("city"), services:f.getAll("services"),
-        accountManager:f.get("accountManager"), salesPerson:f.get("salesPerson"), billingType:TITLECASE_TO_API(f.get("billingType")),
+        accountManagers:f.getAll("accountManagers"), salesPerson:f.get("salesPerson"), billingType:TITLECASE_TO_API(f.get("billingType")),
       })});
       await loadClients();
       toast("Client added"); closeModal(); render();

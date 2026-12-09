@@ -58,7 +58,7 @@ export async function convertLeadToClient(tx: Db, lead: { id: string; name: stri
         clientCode, name, industry: opts.industry || "—", city: opts.city || "—",
         services: opts.services?.length ? opts.services : onlyDepartments([lead.serviceInterested]),
         status: "ACTIVE", billingType: opts.billingType ?? "PREPAID", onboardedAt: opts.onboardedAt,
-        accountManager: lead.leadOwner, salesPerson: lead.leadOwner,
+        accountManager: lead.leadOwner, accountManagers: lead.leadOwner ? [lead.leadOwner] : [], salesPerson: lead.leadOwner,
       },
     });
     clientId = client.id;
