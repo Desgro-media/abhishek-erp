@@ -92,7 +92,7 @@ export async function buildDigests(today: string): Promise<{ digests: Digest[]; 
   // --- clients ---
   const clients = await prisma.client.findMany({
     where: { status: "ACTIVE", archivedAt: null, services: { has: PERFORMANCE_DEPT }, adAccess: { is: { status: "GRANTED" } } },
-    select: { id: true, name: true, accountManager: true, onboardedAt: true },
+    select: { id: true, name: true, accountManager: true, accountManagers: true, onboardedAt: true },
   });
   const logged = await prisma.clientAdMetric.findMany({ where: { clientId: { in: clients.map((c) => c.id) }, date: range }, select: { clientId: true, date: true } });
   const loggedBy = new Map<string, Set<string>>();
@@ -102,8 +102,8 @@ export async function buildDigests(today: string): Promise<{ digests: Digest[]; 
     const have = loggedBy.get(c.id) ?? new Set<string>();
     const missing = dates.filter((d) => d >= onboarded && !have.has(d));
     if (!missing.length) continue;
-    const am = c.accountManager ? byName.get(norm(c.accountManager)) : undefined;
-    if (am) add({ name: am.name, email: am.email, fallback: false, empId: am.id }, c.name, missing);
+    const ams = [...new Set((c.accountManagers.length ? c.accountManagers : [c.accountManager ?? ""]).map((n) => byName.get(norm(n))).filter((e) => !!e))];
+    if (ams.length) for (const am of ams) add({ name: am!.name, email: am!.email, fallback: false, empId: am!.id }, c.name, missing);
     else for (const a of adminOwners) add(a, `${c.name} (no account manager found)`, missing);
   }
 

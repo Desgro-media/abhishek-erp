@@ -15,21 +15,24 @@ type Caller = { roles?: string[]; name: string; employeeId: string | null };
 // Admin and HR have full access to client feedback, like leadership.
 const fullAccess = async (u: Caller) => (u.roles ?? []).some((r) => r === "ADMIN" || r === "HR") || (await isLeadership(u));
 // Who may share a client's feedback link or read its feedback: admin/HR/leadership, the client's account manager, any department head.
-async function canShare(u: Caller, client: { accountManager: string | null }) {
+type Managed = { accountManager: string | null; accountManagers: string[] };
+const managesAccount = (u: Caller, c: Managed) =>
+  [...c.accountManagers, c.accountManager ?? ""].some((n) => n.trim().toLowerCase() === u.name.trim().toLowerCase());
+async function canShare(u: Caller, client: Managed) {
   if (await fullAccess(u)) return true;
-  if ((client.accountManager ?? "").trim().toLowerCase() === u.name.trim().toLowerCase()) return true;
+  if (managesAccount(u, client)) return true;
   return (await headedDepartments(u)).length > 0;
 }
 // Logging what a client said on a call is the account manager's, admin/HR's or leadership's job (not every department head's).
-async function canLog(u: Caller, client: { accountManager: string | null }) {
+async function canLog(u: Caller, client: Managed) {
   if (await fullAccess(u)) return true;
-  return (client.accountManager ?? "").trim().toLowerCase() === u.name.trim().toLowerCase();
+  return managesAccount(u, client);
 }
 const linkDto = (l: { token: string; depts: string[]; month: string }) => ({ token: l.token, depts: l.depts, month: l.month, closesOn: linkClosesOn(l.month), open: linkIsOpen(l.month) });
 const fbDto = (f: { id: string; dept: string; month: string; rating: number; comment: string; via: string; by: string; date: Date; projectId: string | null }) => ({ id: f.id, projectId: f.projectId, dept: f.dept, month: f.month, rating: f.rating, comment: f.comment, via: f.via, by: f.by, date: f.date.toISOString().slice(0, 10) });
 
 export const getClientFeedback: RequestHandler = asyncHandler(async (req, res) => {
-  const client = await prisma.client.findUnique({ where: { id: req.params.clientId }, select: { id: true, accountManager: true } });
+  const client = await prisma.client.findUnique({ where: { id: req.params.clientId }, select: { id: true, accountManager: true, accountManagers: true } });
   if (!client) return res.status(404).json({ error: "Client not found" });
   if (!(await canShare(req.user!, client))) return res.status(403).json({ error: "Forbidden" });
   const [feedback, link] = await Promise.all([
@@ -42,7 +45,7 @@ export const getClientFeedback: RequestHandler = asyncHandler(async (req, res) =
 export const logClientFeedback: RequestHandler = asyncHandler(async (req, res) => {
   const parsed = ratingsSchema.safeParse(req.body);
   if (!parsed.success) return res.status(400).json({ error: parsed.error.issues[0]?.message ?? "Invalid request" });
-  const client = await prisma.client.findUnique({ where: { id: req.params.clientId }, select: { id: true, services: true, accountManager: true } });
+  const client = await prisma.client.findUnique({ where: { id: req.params.clientId }, select: { id: true, services: true, accountManager: true, accountManagers: true } });
   if (!client) return res.status(404).json({ error: "Client not found" });
   if (!(await canLog(req.user!, client))) return res.status(403).json({ error: "Forbidden — only the account manager or leadership can log feedback" });
   const bad = parsed.data.ratings.find((r) => !client.services.includes(r.dept));
@@ -59,7 +62,7 @@ export const logClientFeedback: RequestHandler = asyncHandler(async (req, res) =
 export const upsertFeedbackLink: RequestHandler = asyncHandler(async (req, res) => {
   const parsed = linkSchema.safeParse(req.body ?? {});
   if (!parsed.success) return res.status(400).json({ error: "Invalid request" });
-  const client = await prisma.client.findUnique({ where: { id: req.params.clientId }, select: { id: true, services: true, accountManager: true } });
+  const client = await prisma.client.findUnique({ where: { id: req.params.clientId }, select: { id: true, services: true, accountManager: true, accountManagers: true } });
   if (!client) return res.status(404).json({ error: "Client not found" });
   if (!(await canShare(req.user!, client))) return res.status(403).json({ error: "Forbidden" });
   const month = istMonth();

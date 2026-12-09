@@ -150,7 +150,7 @@ export const convertQuoteToInvoice: RequestHandler = asyncHandler(async (req, re
           data: {
             clientCode,
             name: quote.lead.name, industry: "—", city: "—", services,
-            status: "ACTIVE", onboardedAt: new Date(d.issuedAt), accountManager: quote.lead.leadOwner, salesPerson: quote.lead.leadOwner,
+            status: "ACTIVE", onboardedAt: new Date(d.issuedAt), accountManager: quote.lead.leadOwner, accountManagers: quote.lead.leadOwner ? [quote.lead.leadOwner] : [], salesPerson: quote.lead.leadOwner,
           },
         });
         clientId = newClient.id;
@@ -265,7 +265,7 @@ export const approveQuotePendingPayment: RequestHandler = asyncHandler(async (re
           data: {
             clientCode,
             name: quote.lead.name, industry: "—", city: "—", services,
-            status: "ACTIVE", onboardedAt: date, accountManager: quote.lead.leadOwner, salesPerson: quote.lead.leadOwner,
+            status: "ACTIVE", onboardedAt: date, accountManager: quote.lead.leadOwner, accountManagers: quote.lead.leadOwner ? [quote.lead.leadOwner] : [], salesPerson: quote.lead.leadOwner,
           },
         });
         clientId = newClient.id;

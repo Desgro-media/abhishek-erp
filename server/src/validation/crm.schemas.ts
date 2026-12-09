@@ -9,6 +9,8 @@ export const clientCreateSchema = z.object({
   city: z.string().optional(),
   services: z.array(z.string()).default([]),
   accountManager: z.string().optional(),
+  // Several account managers; when given it wins over accountManager.
+  accountManagers: z.array(z.string()).optional(),
   salesPerson: z.string().optional(),
   billingType: z.enum(["PREPAID", "POSTPAID"]).default("PREPAID"),
 });
@@ -19,6 +21,7 @@ export const clientUpdateSchema = z.object({
   services: z.array(z.string()).optional(),
   status: z.enum(["ACTIVE", "PAUSED", "CHURNED"]).optional(),
   accountManager: z.string().optional(),
+  accountManagers: z.array(z.string()).optional(),
   salesPerson: z.string().optional(),
   billingType: z.enum(["PREPAID", "POSTPAID"]).optional(),
 });

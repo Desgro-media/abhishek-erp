@@ -1030,6 +1030,9 @@ model Client {
   status         ClientStatus @default(ACTIVE)
   billingType    BillingType  @default(PREPAID) @map("billing_type")
   onboardedAt    DateTime     @map("onboarded_at") @db.Date
+  // Everyone who manages this client's account, in the order they were picked. accountManager mirrors the first of
+  // them, so code that only needs "the" account manager keeps working.
+  accountManagers String[]    @default([]) @map("account_managers")
   accountManager String?      @map("account_manager")
   salesPerson    String?      @map("sales_person")
   // List visibility, independent of `status` (Active/Paused/Churned describes the relationship;
