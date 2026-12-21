@@ -4,7 +4,7 @@ import { prisma } from "../../db/prisma";
 import { asyncHandler } from "../../utils/asyncHandler";
 import { seesWholeSalesTeam } from "../../middleware/crmAccess";
 import { recordAudit } from "../../services/audit.service";
-import { leadCreateSchema, leadUpdateSchema, leadStageSchema, leadLostSchema, leadPaymentSchema, leadConvertSchema, leadSettingsSchema } from "../../validation/crm.schemas";
+import { leadCreateSchema, leadUpdateSchema, leadStageSchema, leadLostSchema, leadPaymentSchema, leadConvertSchema, leadSettingsSchema, leadNoteSchema } from "../../validation/crm.schemas";
 import { STAGE_TO_STATUS, STATUS_TO_STAGE } from "../../services/leadStage";
 import { assertReceivedDate } from "../../services/finance/pendingPayment";
 import { convertLeadToClient, autoConvertIfDue, lockLead, getLeadConversionThreshold, LEAD_PAYMENT_MODE_LABEL } from "../../services/leadPayments";
@@ -25,7 +25,42 @@ export const listLeads: RequestHandler = asyncHandler(async (req, res) => {
   // What each lead has paid so far (recorded advances) — drives the "paid" figure and the auto-convert hint.
   const paid = await prisma.leadPayment.groupBy({ by: ["leadId"], where: { leadId: { in: leads.map((l) => l.id) } }, _sum: { amount: true } });
   const paidBy = new Map(paid.map((p) => [p.leadId, Number(p._sum.amount ?? 0)]));
-  res.json({ leads: leads.map((l) => ({ ...l, paidTotal: paidBy.get(l.id) ?? 0 })) });
+  // The latest conversation note on each lead, and how many there are, so the card can show it without another request.
+  const ids = leads.map((l) => l.id);
+  const [latest, counts] = await Promise.all([
+    prisma.leadNote.findMany({ where: { leadId: { in: ids } }, distinct: ["leadId"], orderBy: [{ leadId: "asc" }, { createdAt: "desc" }] }),
+    prisma.leadNote.groupBy({ by: ["leadId"], where: { leadId: { in: ids } }, _count: { _all: true } }),
+  ]);
+  const latestBy = new Map(latest.map((n) => [n.leadId, noteDto(n)]));
+  const countBy = new Map(counts.map((c) => [c.leadId, c._count._all]));
+  res.json({ leads: leads.map((l) => ({ ...l, paidTotal: paidBy.get(l.id) ?? 0, latestNote: latestBy.get(l.id) ?? null, noteCount: countBy.get(l.id) ?? 0 })) });
+});
+
+// ---- Conversation notes ----
+// Anyone on the CRM (Sales, the Sales Head, Admin) can read a lead's notes and add one: everyone already sees every
+// lead, and whoever spoke to the lead should be able to write down what was said. Notes are never edited or deleted,
+// so the history stays a true record; a correction is a new note.
+type NoteRow = { id: string; body: string; nextAction: string | null; authorId: string | null; authorName: string; authorDept: string | null; createdAt: Date };
+const noteDto = (n: NoteRow) => ({ id: n.id, body: n.body, nextAction: n.nextAction, authorId: n.authorId, authorName: n.authorName, authorDept: n.authorDept, createdAt: n.createdAt.toISOString() });
+
+export const listLeadNotes: RequestHandler = asyncHandler(async (req, res) => {
+  const lead = await prisma.lead.findUnique({ where: { id: req.params.id }, select: { id: true } });
+  if (!lead) return res.status(404).json({ error: "Lead not found" });
+  const notes = await prisma.leadNote.findMany({ where: { leadId: lead.id }, orderBy: { createdAt: "desc" } });
+  res.json({ notes: notes.map(noteDto) });
+});
+
+export const addLeadNote: RequestHandler = asyncHandler(async (req, res) => {
+  const parsed = leadNoteSchema.safeParse(req.body);
+  if (!parsed.success) return res.status(400).json({ error: "Invalid request", details: parsed.error.flatten().fieldErrors });
+  const lead = await prisma.lead.findUnique({ where: { id: req.params.id }, select: { id: true } });
+  if (!lead) return res.status(404).json({ error: "Lead not found" });
+  const u = req.user!;
+  const note = await prisma.leadNote.create({
+    data: { leadId: lead.id, body: parsed.data.body, nextAction: parsed.data.nextAction || null, authorId: u.sub, authorName: u.name, authorDept: u.department ?? null },
+  });
+  await recordAudit({ userId: u.sub, action: "CRM_LEAD_NOTE_ADD", entityType: "Lead", entityId: lead.id, afterData: { noteId: note.id } });
+  res.status(201).json({ note: noteDto(note) });
 });
 
 export const createLead: RequestHandler = asyncHandler(async (req, res) => {

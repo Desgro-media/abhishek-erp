@@ -683,7 +683,7 @@ function adMetrics(c){
 const LEAD_SOURCES = ["Meta","Organic","References"];
 let marketingLeads = [];
 function mapLead(l){
-  return { id:l.id, name:l.name, phone:l.phone||"", email:l.email||"", source:l.source, serviceInterested:l.serviceInterested, leadOwner:l.leadOwner||"", createdDate:isoDate(l.createdAt), status:TITLECASE_FROM_API(l.status), stage:TITLECASE_FROM_API(l.stage), lostReason:l.lostReason||null, lostNote:l.lostNote||null, stageSetBy:l.stageSetBy||null, paidTotal:Number(l.paidTotal||0), convertedClientId:l.convertedClientId||null, notes:l.notes||"" };
+  return { id:l.id, name:l.name, phone:l.phone||"", email:l.email||"", source:l.source, serviceInterested:l.serviceInterested, leadOwner:l.leadOwner||"", createdDate:isoDate(l.createdAt), status:TITLECASE_FROM_API(l.status), stage:TITLECASE_FROM_API(l.stage), lostReason:l.lostReason||null, lostNote:l.lostNote||null, stageSetBy:l.stageSetBy||null, paidTotal:Number(l.paidTotal||0), convertedClientId:l.convertedClientId||null, notes:l.notes||"", latestNote:l.latestNote||null, noteCount:Number(l.noteCount||0) };
 }
 let leadConversionThreshold = 5000;
 async function loadLeads(){
@@ -963,6 +963,77 @@ function leadStageControl(l){
   const opts = (stage==='Lost' ? ["Lost"] : []).concat(LEAD_OPEN_STAGES, stage==='Lost' ? [] : ["Lost"]);
   return `<select class="select-sm" onchange="setLeadStage('${l.id}', this.value)" title="Move along the pipeline">${opts.map(o=>`<option value="${o}" ${o===stage?'selected':''}>${o==='Lost'&&stage!=='Lost'?'Lost…':o}</option>`).join('')}</select>`;
 }
+// ---- Conversation notes on a lead ----
+// The last thing said to this lead, on the card, so whoever calls next sees it at a glance. Click opens the full history.
+function leadLatestNoteHTML(l){
+  const n = l.latestNote;
+  if(!n) return '';
+  return `<div onclick="openLeadNotes('${l.id}')" title="Open the conversation history" style="cursor:pointer;border-left:3px solid var(--line);background:var(--paper);border-radius:6px;padding:6px 8px;font-size:11.5px;line-height:1.4;">
+    <div style="display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;white-space:pre-line;">${esc(n.body)}</div>
+    ${n.nextAction?`<div style="margin-top:3px;"><b>Next:</b> ${esc(n.nextAction)}</div>`:''}
+    <div class="faint" style="margin-top:3px;font-size:10.5px;">${esc(n.authorName)} · ${fmtDateTime(n.createdAt)}</div>
+  </div>`;
+}
+// The same, as one line under the lead's name in the lead tables.
+function leadLatestNoteLine(l){
+  const n = l.latestNote;
+  if(!n) return '';
+  const text = n.body.length>120 ? n.body.slice(0,120)+'…' : n.body;
+  return `<div class="subtext" style="white-space:normal;max-width:320px;cursor:pointer;" onclick="openLeadNotes('${l.id}')" title="Open the conversation history"><b>Last note</b> (${esc(n.authorName)}, ${fmtDateTime(n.createdAt)}): ${esc(text)}</div>`;
+}
+function leadNotesButtonHTML(l, block){
+  const label = l.noteCount ? `Notes · ${l.noteCount}` : 'Add note';
+  return `<button type="button" class="btn btn-sm ghost" style="${block?'justify-content:center;':''}" onclick="openLeadNotes('${l.id}')" title="What was discussed with this lead"><svg class="icon" style="width:12px;height:12px"><use href="#i-file"/></svg>${label}</button>`;
+}
+function leadNoteItemHTML(n){
+  return `<div style="border:1px solid var(--line);border-radius:8px;padding:10px 12px;">
+    <div style="display:flex;justify-content:space-between;gap:8px;align-items:baseline;flex-wrap:wrap;"><span style="font-weight:700;font-size:12.5px;">${esc(n.authorName)}${n.authorDept?` <span class="faint" style="font-weight:400;">· ${esc(n.authorDept)}</span>`:''}</span><span class="faint mono" style="font-size:11px;">${fmtDateTime(n.createdAt)}</span></div>
+    <div style="margin-top:6px;font-size:13px;white-space:pre-line;">${esc(n.body)}</div>
+    ${n.nextAction?`<div style="margin-top:6px;font-size:12.5px;"><b>Next follow-up:</b> ${esc(n.nextAction)}</div>`:''}
+  </div>`;
+}
+// Add a note and read the whole history of one lead. Anyone on the CRM can do both; notes are never edited or deleted.
+async function openLeadNotes(id){
+  const l = leadById(id);
+  if(!l) return;
+  const draw = (notes, loading) => {
+    // Keep whatever is being typed when the history redraws underneath it.
+    const body = document.getElementById("ln-body")?.value || "", next = document.getElementById("ln-next")?.value || "";
+    showModal(`
+    <div class="modal-head"><h3>Notes · ${esc(l.name)}</h3><button class="modal-close" onclick="closeModal()"><svg class="icon" style="width:14px;height:14px"><use href="#i-x"/></svg></button></div>
+    <form id="f-lead-note"><div class="modal-body">
+      <div class="subtext">${[l.phone?`<a href="tel:${esc(l.phone)}" style="color:inherit;">${esc(l.phone)}</a>`:'', esc(l.serviceInterested), esc(leadStage(l)), l.leadOwner?`Owner: ${esc(l.leadOwner)}`:'Unassigned'].filter(Boolean).join(' · ')}</div>
+      <div><label class="field-label" for="ln-body">What was discussed</label><textarea class="field-input" id="ln-body" name="body" rows="4" required maxlength="4000" placeholder="Details, what they need, their feedback…">${esc(body)}</textarea></div>
+      <div><label class="field-label" for="ln-next">Next follow-up (optional)</label><input class="field-input" id="ln-next" name="nextAction" maxlength="500" placeholder="e.g. Call back Monday with the revised quote" value="${esc(next)}"></div>
+      <div style="display:flex;justify-content:flex-end;"><button type="submit" class="btn primary">Save note</button></div>
+      <div><label class="field-label">Conversation history${notes.length?` · ${notes.length}`:''}</label>
+        <div style="display:flex;flex-direction:column;gap:8px;max-height:340px;overflow:auto;">
+          ${loading ? '<div class="subtext">Loading…</div>' : (notes.map(leadNoteItemHTML).join('') || '<div class="subtext">No notes yet. The first one you save shows here and on the lead card.</div>')}
+          ${l.notes?`<div style="border:1px dashed var(--line);border-radius:8px;padding:10px 12px;"><div class="faint" style="font-size:11px;">Message from the enquiry form · ${fmtDate(l.createdDate)}</div><div style="margin-top:4px;font-size:13px;white-space:pre-line;">“${esc(l.notes)}”</div></div>`:''}
+        </div>
+      </div>
+    </div></form>`, true);
+    document.getElementById("f-lead-note").addEventListener("submit", async e=>{
+      e.preventDefault();
+      const f = new FormData(e.target), btn = e.target.querySelector('button[type=submit]');
+      const payload = { body:(f.get("body")||"").trim(), nextAction:(f.get("nextAction")||"").trim()||undefined };
+      if(!payload.body){ toast("Write what was discussed"); return; }
+      btn.disabled = true;
+      try{
+        const { note } = await apiJson(`/api/crm/leads/${id}/notes`, { method:"POST", headers:{"Content-Type":"application/json"}, body: JSON.stringify(payload) });
+        notes = [note, ...notes];
+        l.latestNote = note; l.noteCount = notes.length;
+        document.getElementById("ln-body").value = ""; document.getElementById("ln-next").value = "";
+        toast("Note saved"); draw(notes, false); render();
+      }catch(err){ btn.disabled = false; toast(err.message || "Couldn't save the note"); }
+    });
+  };
+  draw([], true);
+  try{
+    const { notes } = await apiJson(`/api/crm/leads/${id}/notes`);
+    if(document.getElementById("f-lead-note")) draw(notes, false);
+  }catch(err){ toast(err.message || "Couldn't load notes"); }
+}
 function leadCardHTML(l){
   const stage = leadStage(l), claimable = !l.leadOwner && currentUser && isSalesRole(currentUser);
   return `
@@ -971,11 +1042,13 @@ function leadCardHTML(l){
     <div class="card-meta"><span class="tag type">${esc(l.serviceInterested)}</span><span class="tag">${esc(l.source)}</span></div>
     ${l.phone?`<div class="subtext mono"><a href="tel:${esc(l.phone)}" style="color:inherit;text-decoration:none;">${esc(l.phone)}</a></div>`:''}
     ${stage==='Lost' && l.lostReason ? `<div class="subtext">Lost — ${esc(l.lostReason)}${l.lostNote?': '+esc(l.lostNote):''}</div>` : ''}
+    ${leadLatestNoteHTML(l)}
     <div class="card-foot"><span class="assignee">${l.leadOwner?`<span class="mini-avatar sm">${initials(l.leadOwner)}</span>${esc(l.leadOwner)}`:pill('Open','warn')}</span><span class="due">${fmtDateShort(l.createdDate)}</span></div>
     ${l.paidTotal>0 ? `<div style="font-size:11.5px;color:var(--ink-soft);"><b class="mono" style="color:var(--ink);">${inr(l.paidTotal)}</b> paid${l.convertedClientId?'':` · <span class="faint">${inr(Math.max(0,leadConversionThreshold-l.paidTotal))} more auto-converts</span>`}</div>` : ''}
     ${(!l.convertedClientId && canWorkLead(l)) ? `<div class="card-move">${leadStageControl(l)}<button type="button" class="card-edit" title="Edit lead" onclick="openEditLead('${l.id}')"><svg class="icon" style="width:12px;height:12px"><use href="#i-edit"/></svg></button></div>
     ${(!l.convertedClientId && canWorkLead(l) && isSalesRole(currentUser)) ? `<button type="button" class="btn btn-sm ghost" style="justify-content:center;" onclick="openLogSalesMeeting('${l.id}')"><svg class="icon" style="width:12px;height:12px"><use href="#i-calendar"/></svg>Log meeting</button>` : ''}
     <div style="display:flex;gap:6px;">${stage!=='Lost'?`<button type="button" class="btn btn-sm ghost" style="flex:1;justify-content:center;" onclick="openRecordLeadPayment('${l.id}')"><svg class="icon" style="width:12px;height:12px"><use href="#i-coins"/></svg>Payment</button>`:''}<button type="button" class="btn btn-sm ghost" style="flex:1;justify-content:center;" onclick="openConvertLead('${l.id}')">Convert</button></div>` : ''}
+    ${leadNotesButtonHTML(l, true)}
     ${l.convertedClientId ? `<button type="button" class="btn btn-sm ghost" style="justify-content:center;" onclick="goToClient('${l.convertedClientId}')">Open client</button>` : ''}
     ${claimable ? `<button type="button" class="btn btn-sm primary" style="justify-content:center;" onclick="assignLeadToMe('${l.id}')">Assign to me</button>` : ''}
   </div>`;
@@ -9317,7 +9390,7 @@ function mktLeads(){
       ${pill(openLeads.length+" open", "warn")}
     </div>
     <div class="table-wrap"><table class="data"><thead><tr><th>Lead</th><th>Phone</th><th>Service Interested</th><th>Source</th><th>Created</th><th></th></tr></thead>
-      <tbody>${openLeads.map(l=>`<tr><td><div style="font-weight:700;font-size:13px;">${esc(l.name)}</div>${l.email?`<div class="subtext">${esc(l.email)}</div>`:''}${l.notes?`<div class="subtext" style="white-space:normal;max-width:320px;">“${esc(l.notes)}”</div>`:''}</td><td class="muted mono" style="font-size:12px;white-space:nowrap;">${l.phone?`<a href="tel:${esc(l.phone)}" style="color:inherit;text-decoration:none;">${esc(l.phone)}</a>`:"—"}</td><td class="muted">${esc(l.serviceInterested)}</td><td class="muted">${esc(l.source)}</td><td class="muted">${fmtDate(l.createdDate)}</td><td>${leadOwnerActionsCell(l)}</td></tr>`).join("")}</tbody>
+      <tbody>${openLeads.map(l=>`<tr><td><div style="font-weight:700;font-size:13px;">${esc(l.name)}</div>${l.email?`<div class="subtext">${esc(l.email)}</div>`:''}${l.notes?`<div class="subtext" style="white-space:normal;max-width:320px;">“${esc(l.notes)}”</div>`:''}${leadLatestNoteLine(l)}</td><td class="muted mono" style="font-size:12px;white-space:nowrap;">${l.phone?`<a href="tel:${esc(l.phone)}" style="color:inherit;text-decoration:none;">${esc(l.phone)}</a>`:"—"}</td><td class="muted">${esc(l.serviceInterested)}</td><td class="muted">${esc(l.source)}</td><td class="muted">${fmtDate(l.createdDate)}</td><td>${leadOwnerActionsCell(l)}</td></tr>`).join("")}</tbody>
     </table></div>
   </div>` : ''}
   ${filtersOn && openHidden>0 ? `<div class="subtext" style="margin:-6px 4px 12px;">${openHidden} more unassigned lead${openHidden===1?'':'s'} ${openLeads.length?'are':'is'} hidden by the filters above. <a href="#" onclick="setLeadsMonthFilter('All');setLeadsServiceFilter('All');return false;">Show all</a></div>` : ''}
@@ -9330,7 +9403,7 @@ function mktLeads(){
   <div class="panel" id="leads-pipeline">
     <div class="panel-head"><h3>${isSalesViewer?'My leads':'Lead pipeline'}</h3><div class="sub">${filtered.length} of ${pipelineSource.length}${dateFilterSuffix(leadsMonthFilter)}</div></div>
     <div class="table-wrap"><table class="data"><thead><tr><th>Lead</th><th>Phone</th><th>Service Interested</th><th>Source</th><th>Stage</th><th>Lead Owner</th><th>Created</th><th></th></tr></thead>
-      <tbody>${sorted.map(l=>`<tr><td><div style="font-weight:700;font-size:13px;">${esc(l.name)}</div>${l.email?`<div class="subtext">${esc(l.email)}</div>`:''}${l.notes?`<div class="subtext" style="white-space:normal;max-width:320px;">“${esc(l.notes)}”</div>`:''}</td><td class="muted mono" style="font-size:12px;white-space:nowrap;">${l.phone?`<a href="tel:${esc(l.phone)}" style="color:inherit;text-decoration:none;">${esc(l.phone)}</a>`:"—"}</td><td class="muted">${esc(l.serviceInterested)}</td><td class="muted">${esc(l.source)}</td><td>${leadStageControl(l)}${leadStage(l)==='Lost'&&l.lostReason?`<div class="subtext">${esc(l.lostReason)}</div>`:''}</td><td>${l.leadOwner ? `<span class="muted">${esc(l.leadOwner)}</span>` : pill("Open","warn")}</td><td class="muted">${fmtDate(l.createdDate)}</td><td>${leadOwnerActionsCell(l)}</td></tr>`).join("") || `<tr><td colspan="8"><div class="empty">${isSalesViewer?'No leads assigned to you yet — claim one above.':'No leads match this filter.'}</div></td></tr>`}</tbody>
+      <tbody>${sorted.map(l=>`<tr><td><div style="font-weight:700;font-size:13px;">${esc(l.name)}</div>${l.email?`<div class="subtext">${esc(l.email)}</div>`:''}${l.notes?`<div class="subtext" style="white-space:normal;max-width:320px;">“${esc(l.notes)}”</div>`:''}${leadLatestNoteLine(l)}</td><td class="muted mono" style="font-size:12px;white-space:nowrap;">${l.phone?`<a href="tel:${esc(l.phone)}" style="color:inherit;text-decoration:none;">${esc(l.phone)}</a>`:"—"}</td><td class="muted">${esc(l.serviceInterested)}</td><td class="muted">${esc(l.source)}</td><td>${leadStageControl(l)}${leadStage(l)==='Lost'&&l.lostReason?`<div class="subtext">${esc(l.lostReason)}</div>`:''}</td><td>${l.leadOwner ? `<span class="muted">${esc(l.leadOwner)}</span>` : pill("Open","warn")}</td><td class="muted">${fmtDate(l.createdDate)}</td><td>${leadOwnerActionsCell(l)}</td></tr>`).join("") || `<tr><td colspan="8"><div class="empty">${isSalesViewer?'No leads assigned to you yet — claim one above.':'No leads match this filter.'}</div></td></tr>`}</tbody>
     </table></div>
   </div>
   `}`;
@@ -9348,7 +9421,7 @@ function leadOwnerActionsCell(l){
   const delBtn = canDelete ? `<button class="btn btn-sm ghost" onclick="openConfirmDelete('lead','${l.id}')" title="Delete lead"><svg class="icon" style="width:12px;height:12px"><use href="#i-x"/></svg></button>` : '';
   const flowBtns = (!l.convertedClientId && canWorkLead(l)) ? `${leadStage(l)!=='Lost'?`<button class="btn btn-sm ghost" onclick="openRecordLeadPayment('${l.id}')"><svg class="icon" style="width:12px;height:12px"><use href="#i-coins"/></svg>Payment</button>`:''}<button class="btn btn-sm primary" onclick="openConvertLead('${l.id}')">Convert</button>` : '';
   const clientBtn = l.convertedClientId ? `<button class="btn btn-sm ghost" onclick="goToClient('${l.convertedClientId}')">Open client</button>` : '';
-  return `<div style="display:flex;gap:6px;justify-content:flex-end;flex-wrap:wrap;">${assignPick}${assignBtn}${flowBtns}${clientBtn}${(!l.leadOwner || canWorkLead(l)) ? `<button class="btn btn-sm ghost" onclick="openEditLead('${l.id}')"><svg class="icon" style="width:12px;height:12px"><use href="#i-edit"/></svg>Edit</button>` : ''}${delBtn}</div>`;
+  return `<div style="display:flex;gap:6px;justify-content:flex-end;flex-wrap:wrap;">${assignPick}${assignBtn}${leadNotesButtonHTML(l)}${flowBtns}${clientBtn}${(!l.leadOwner || canWorkLead(l)) ? `<button class="btn btn-sm ghost" onclick="openEditLead('${l.id}')"><svg class="icon" style="width:12px;height:12px"><use href="#i-edit"/></svg>Edit</button>` : ''}${delBtn}</div>`;
 }
 async function assignLeadToMe(id){
   if(!currentUser) return;

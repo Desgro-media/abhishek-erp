@@ -57,6 +57,7 @@ model User {
   refreshTokens RefreshToken[]
   auditLogs     AuditLog[]
   postedNotices Notice[]
+  leadNotes     LeadNote[]
 
   @@map("users")
 }
@@ -1148,8 +1149,30 @@ model Lead {
   quotes        Quote[]
   payments      LeadPayment[]
   salesMeetings SalesMeeting[]
+  callNotes     LeadNote[]
 
   @@map("leads")
+}
+
+// What was said each time someone from the team spoke to a lead: one row per conversation, never edited, so the
+// history reads in order. (Lead.notes is different: the message the lead typed on the get-started form.)
+// authorName/authorDept are copied at the time of writing so the history still reads right if the user is renamed or removed.
+model LeadNote {
+  id         String   @id @default(uuid())
+  leadId     String   @map("lead_id")
+  lead       Lead     @relation(fields: [leadId], references: [id], onDelete: Cascade)
+  // What was discussed: details, requirements, feedback.
+  body       String
+  // The next follow-up action agreed, if any.
+  nextAction String?  @map("next_action")
+  authorId   String?  @map("author_id")
+  author     User?    @relation(fields: [authorId], references: [id], onDelete: SetNull)
+  authorName String   @map("author_name")
+  authorDept String?  @map("author_dept")
+  createdAt  DateTime @default(now()) @map("created_at")
+
+  @@index([leadId, createdAt])
+  @@map("lead_notes")
 }
 
 enum QuoteStatus {

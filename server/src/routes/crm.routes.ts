@@ -88,6 +88,8 @@ router.post("/leads", leads.createLead);
 router.patch("/leads/:id", leads.updateLead);
 router.patch("/leads/:id/stage", leads.setLeadStage);
 router.post("/leads/:id/lost", leads.markLeadLost);
+router.get("/leads/:id/notes", leads.listLeadNotes);
+router.post("/leads/:id/notes", leads.addLeadNote);
 router.get("/leads/:id/payments", leads.listLeadPayments);
 router.post("/leads/:id/payments", leads.recordLeadPayment);
 router.delete("/leads/:id/payments/:paymentId", leads.deleteLeadPayment);
