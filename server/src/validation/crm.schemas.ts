@@ -26,6 +26,12 @@ export const clientUpdateSchema = z.object({
   billingType: z.enum(["PREPAID", "POSTPAID"]).optional(),
 });
 
+// A note on one conversation with a lead.
+export const leadNoteSchema = z.object({
+  body: z.string().trim().min(1, "Write what was discussed").max(4000),
+  nextAction: z.string().trim().max(500).optional(),
+});
+
 export const leadCreateSchema = z.object({
   name: z.string().min(1),
   phone: z.string().optional(),
