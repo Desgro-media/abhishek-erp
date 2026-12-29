@@ -56,7 +56,8 @@ export const listEmployees: RequestHandler = asyncHandler(async (req, res) => {
 // that can't call listEmployees above.
 export const listEmployeeDirectory: RequestHandler = asyncHandler(async (req, res) => {
   const roles = req.user?.roles ?? [];
-  if (!roles.includes("ADMIN") && !roles.includes("HR") && !roles.includes("SALES") && !roles.includes("SALES_HEAD")) {
+  // CLIENTS too: they add and edit client board cards, and the Assignee list on a card is this directory.
+  if (!["ADMIN", "HR", "SALES", "SALES_HEAD", "CLIENTS"].some((r) => roles.includes(r as any))) {
     return res.status(403).json({ error: "Forbidden" });
   }
   const employees = await prisma.employee.findMany({

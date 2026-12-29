@@ -11370,7 +11370,8 @@ Auth.init().then(async (authUser) => {
   const crmContentJobs = [];
   const roles = emp.roles || [];
   if(emp.isAdmin || roles.includes('SALES') || roles.includes('SALES_HEAD')) crmContentJobs.push(loadCrmModule());
-  else if(roles.includes('CLIENTS')) crmContentJobs.push(Promise.all([loadClients(), loadTasks(), loadServiceBoards()]));
+  // The directory fills the Assignee list on client board cards, which a Clients login adds and edits.
+  else if(roles.includes('CLIENTS')) crmContentJobs.push(Promise.all([loadClients(), loadTasks(), loadServiceBoards(), loadEmployeeDirectory().catch(err=>console.error("Employee directory failed to load", err))]));
   else crmContentJobs.push(loadTasks().catch(err=>console.error("My tasks failed to load", err)));
   if(emp.isAdmin || roles.includes('CONTENT')) crmContentJobs.push(loadContentModule());
   crmContentJobs.push(loadMyContentItems().catch(err=>console.error("My content failed to load", err)));
