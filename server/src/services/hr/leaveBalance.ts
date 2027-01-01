@@ -2,12 +2,21 @@ import type { Prisma } from "@prisma/client";
 import { prisma } from "../../db/prisma";
 import { Decimal } from "@prisma/client/runtime/library";
 import { loadWorkingDayCheck, requestLoad } from "./leaveDays";
+import { usesCurrentPayrollRules } from "./payrollRules";
 
 function monthRange(month: string): { start: Date; end: Date } {
   const [y, m] = month.split("-").map(Number);
   return { start: new Date(Date.UTC(y, m - 1, 1)), end: new Date(Date.UTC(y, m, 1)) };
 }
 
+// The part of a month whose leave / WFH counts for pay: from the joining date on for someone who joined
+// during it (see payrollRules.ts), otherwise the whole month.
+async function payableRange(employeeId: string, month: string, db: Prisma.TransactionClient): Promise<{ start: Date; end: Date }> {
+  const { start, end } = monthRange(month);
+  if (!usesCurrentPayrollRules(month)) return { start, end };
+  const emp = await db.employee.findUnique({ where: { id: employeeId }, select: { joinedAt: true } });
+  return { start: emp && emp.joinedAt > start ? emp.joinedAt : start, end };
+}
 
 const num = (d: Decimal | number | null | undefined) => (d == null ? 0 : Number(d));
 export function nextMonth(m: string): string { const [y, mo] = m.split("-").map(Number); return new Date(Date.UTC(y, mo, 1)).toISOString().slice(0, 7); }
@@ -172,7 +181,7 @@ export async function wfhCapFor(employeeId: string, month: string, db: Prisma.Tr
 // `db` lets a caller already inside a transaction run this on that same connection.
 export async function computeLopDays(employeeId: string, month: string, db: Prisma.TransactionClient = prisma): Promise<number> {
   const { cap } = await leaveCapFor(employeeId, month, db);
-  const { start, end } = monthRange(month);
+  const { start, end } = await payableRange(employeeId, month, db);
 
   const leaveCount = await db.attendanceRecord.count({
     where: { employeeId, status: "ON_LEAVE", date: { gte: start, lt: end } },
@@ -193,7 +202,7 @@ export async function computeLopDays(employeeId: string, month: string, db: Pris
 // "derive from real history" approach computeLopDays takes for leave.
 export async function computeWfhExcessDays(employeeId: string, month: string, db: Prisma.TransactionClient = prisma): Promise<number> {
   const { cap } = await wfhCapFor(employeeId, month, db);
-  const { start, end } = monthRange(month);
+  const { start, end } = await payableRange(employeeId, month, db);
 
   const [wfhCount, partialCount] = await Promise.all([
     db.attendanceRecord.count({ where: { employeeId, status: "WFH", date: { gte: start, lt: end } } }),
@@ -217,13 +226,14 @@ export async function computeMonthlyLeaveUsage(employeeId: string, month: string
   const wfh = await wfhCapFor(employeeId, month, db);
   const wfhCap = wfh.cap;
   const { start, end } = monthRange(month);
+  const { start: payFrom } = await payableRange(employeeId, month, db);
 
   const grouped = await db.attendanceRecord.groupBy({
     by: ["status"],
-    where: { employeeId, status: { in: ["ON_LEAVE", "WFH", "WFH_PARTIAL", "UNPAID_LEAVE"] }, date: { gte: start, lt: end } },
+    where: { employeeId, status: { in: ["ON_LEAVE", "WFH", "WFH_PARTIAL", "UNPAID_LEAVE"] }, date: { gte: payFrom, lt: end } },
     _count: { _all: true },
   });
-  const part = (await partialUsageByMonth(employeeId, start, end, db))[month] ?? noPartial;
+  const part = (await partialUsageByMonth(employeeId, payFrom, end, db))[month] ?? noPartial;
   const leaveDays = (grouped.find((g) => g.status === "ON_LEAVE")?._count._all ?? 0) + part.leave;
   const wfhDays = (grouped.find((g) => g.status === "WFH")?._count._all ?? 0) + part.wfh;
   const partialWfhDays = (grouped.find((g) => g.status === "WFH_PARTIAL")?._count._all ?? 0) + part.partialWfh;

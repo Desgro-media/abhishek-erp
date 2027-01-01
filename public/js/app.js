@@ -397,6 +397,12 @@ function workingDaysInMonth(monthStr){ // "2026-09"
   const last = daysInCalendarMonth(y,m);
   return workingDaysInRange(`${monthStr}-01`, `${monthStr}-${String(last).padStart(2,'0')}`);
 }
+// From December 2026 salary is priced on 25 working days a month; earlier months keep their calendar count (mirrors payrollCalc.ts).
+// Attendance and leave always use the real calendar above.
+const PAYROLL_DAYS_PER_MONTH = 25, FIXED_PAYROLL_DAYS_FROM = "2026-12";
+function payrollDaysIn(month){ return month >= FIXED_PAYROLL_DAYS_FROM ? PAYROLL_DAYS_PER_MONTH : workingDaysInMonth(month); }
+// Estimated pay cut for `days` full days off in a month — never more than the month's salary.
+function lopCost(gross, month, days){ const wd = payrollDaysIn(month); return wd ? Math.round((gross||0)/wd*Math.min(days, wd)) : 0; }
 function workingDaysMTD(){ return workingDaysInRange(TODAY.slice(0,7)+"-01", TODAY); }
 
 // Loss of Pay days for an employee, for a given payroll month — mirrors the server's computeLopDays
@@ -5586,7 +5592,7 @@ function workspaceLeave(){
       <div class="banner" style="margin-top:12px;">
         <svg class="icon" style="width:15px;height:15px"><use href="#i-sliders"/></svg>
         <div><b>This is already affecting your payroll.</b> ${bal.lopDays>0?(()=>{
-          const over = Math.max(0, bal.leaveDays-(bal.leaveCap ?? hrPolicy.paidLeavesPerMonth)), un = bal.unpaidLeaveDays||0, wd = workingDaysInMonth(bal.month), est = (currentUser.salary && wd) ? Math.round(currentUser.salary/wd*bal.lopDays) : 0;
+          const over = Math.max(0, bal.leaveDays-(bal.leaveCap ?? hrPolicy.paidLeavesPerMonth)), un = bal.unpaidLeaveDays||0, est = lopCost(currentUser.salary, bal.month, bal.lopDays);
           const parts = [over>0?`${over} paid-leave day${over===1?"":"s"} beyond your ${bal.leaveCap ?? hrPolicy.paidLeavesPerMonth}-day allowance`:"", un>0?`${un} unpaid leave day${un===1?"":"s"} (always deducted in full)`:""].filter(Boolean).join(" and ");
           return `Loss of Pay: ${parts} = ${bal.lopDays} day${bal.lopDays===1?"":"s"} of salary${est?`, about ${inr(est)}`:""}.`; })():""} ${bal.wfhExcessDays>0?`${bal.wfhExcessDays} WFH day${bal.wfhExcessDays===1?"":"s"} beyond your ${hrPolicy.paidWfhPerMonth}/month allowance is paid at 75% instead of full pay.`:""} It appears in My Payroll once this month's payroll is processed.</div>
       </div>` : `
@@ -5696,14 +5702,13 @@ async function updateLeaveImpactNote(){
   if(fromEl.value!==from || toEl.value!==to || !document.getElementById('leave-impact-note')) return;
 
   const dayKey = isWfh ? 'wfhDays' : 'leaveDays', capKey = isWfh ? 'wfhCap' : 'leaveCap';
-  const perDay = m=>{ const wd = workingDaysInMonth(m); return (currentUser.salary && wd) ? currentUser.salary/wd : 0; };
   const withExcess = months.map(m=>{
     const usage = applyLeaveMonthUsage[m];
     if(!usage) return null;
     const newTotal = usage[dayKey] + newDaysByMonth[m];
     // Partially Paid WFH never uses the free allowance — every requested day is a 25% cut.
     const excess = isPartial ? newDaysByMonth[m] : Math.max(0, newTotal - usage[capKey]);
-    return excess>0 ? {month:m, excess, cap:usage[capKey], partial:isPartial, cost:Math.round(perDay(m)*excess*(isWfh?0.25:1))} : null;
+    return excess>0 ? {month:m, excess, cap:usage[capKey], partial:isPartial, cost:lopCost(currentUser.salary, m, isWfh ? excess*0.25 : excess)} : null;
   }).filter(Boolean);
 
   if(withExcess.length){
@@ -6697,7 +6702,7 @@ function hrPolicies(){
     </div>
   </div>
   <div class="panel">
-    <div class="panel-head"><div><h3>Working days</h3><div class="sub">Weekly off + marked holidays — every other day counts as a working day, automatically, across Attendance, Leave and Payroll</div></div></div>
+    <div class="panel-head"><div><h3>Working days</h3><div class="sub">Weekly off + marked holidays — every other day counts as a working day, automatically, across Attendance and Leave. Payroll uses a fixed ${PAYROLL_DAYS_PER_MONTH} days a month from December 2026</div></div></div>
     <div class="panel-body" style="padding-bottom:6px;">
       <div class="field-row cols-3">
         <div><label class="field-label">Weekly off</label><select class="field-input" id="policy-weekly-off" onchange="saveWeeklyOff(this.value)">${WEEKDAY_NAMES.map((d,i)=>`<option value="${i}" ${hrPolicy.weeklyOff===i?'selected':''}>${d}</option>`).join('')}</select></div>
@@ -7397,9 +7402,9 @@ function openPayslip(id, readOnly){
       ${c.pf ? `<div class="calc-line"><span>Provident fund</span><span class="mono">−${inr(c.pf)}</span></div>` : ""}
       ${c.pt ? `<div class="calc-line"><span>Professional tax</span><span class="mono">−${inr(c.pt)}</span></div>` : ""}
       ${c.advDeduction>0?`<div class="calc-line"><span>Advance recovery</span><span class="mono">−${inr(c.advDeduction)}</span></div>`:""}
-      ${c.preJoiningDeduction>0?`<div class="calc-line"><span>Before joining (joined ${fmtDateShort(c.joinedAt)} · ${c.preJoiningDays} of ${c.monthWorkingDays} working days)</span><span class="mono" style="color:var(--neg);">−${inr(c.preJoiningDeduction)}</span></div>`:""}
+      ${c.preJoiningDeduction>0?`<div class="calc-line"><span>Before joining (joined ${fmtDateShort(c.joinedAt)} · ${c.preJoiningDays} of ${c.monthWorkingDays} salary days)</span><span class="mono" style="color:var(--neg);">−${inr(c.preJoiningDeduction)}</span></div>`:""}
       ${c.wfhDeduction>0?`<div class="calc-line"><span>WFH at 75% (${c.wfhExcessDays} day${c.wfhExcessDays===1?"":"s"})</span><span class="mono" style="color:var(--neg);">−${inr(c.wfhDeduction)}</span></div>`:""}
-      ${c.lopDeduction>0?`<div class="calc-line"><span>Loss of Pay (${c.lopDays} day${c.lopDays===1?"":"s"} · ${MONTH_LABEL[month]} has ${c.monthWorkingDays} working days)</span><span class="mono" style="color:var(--neg);">−${inr(c.lopDeduction)}</span></div>`:""}
+      ${c.lopDeduction>0?`<div class="calc-line"><span>Loss of Pay (${c.lopDays} day${c.lopDays===1?"":"s"} · salary counted on ${c.monthWorkingDays} days)</span><span class="mono" style="color:var(--neg);">−${inr(c.lopDeduction)}</span></div>`:""}
       <div class="calc-line total"><span>Net pay</span><span class="mono">${inr(c.net)}</span></div>
       <div class="section-label">Payments</div>
       ${c.payments.length ? c.payments.map(p=>`<div class="calc-line"><span>${fmtDateShort(p.date)}${p.note?" · "+esc(p.note):""}</span><span style="display:flex;align-items:center;gap:6px;"><span class="mono">${inr(p.amount)}</span>${canEditPayrollPayments&&!readOnly&&p.id?`<button class="btn btn-sm ghost" title="Edit payment" onclick="openEditPayrollPayment('${e.id}','${p.id}')"><svg class="icon" style="width:12px;height:12px"><use href="#i-edit"/></svg></button><button class="btn btn-sm ghost" title="Delete payment" onclick="deletePayrollPayment('${e.id}','${p.id}')"><svg class="icon" style="width:12px;height:12px"><use href="#i-x"/></svg></button>`:""}</span></div>`).join("") : `<div class="empty" style="padding:12px 0;">No payments recorded yet.</div>`}
@@ -7485,11 +7490,9 @@ async function openAddPayrollEntry(id){
   const advOutstanding = empAdvances.filter(a=>a.status==="Approved").reduce((s,a)=>s+a.balance,0);
   const eu = earnedUnpaidFor(e);
   const lopDays = lopDaysFor(id, month);
-  const monthWorkingDays = workingDaysInMonth(month);
-  const perDayRateForContext = monthWorkingDays ? startGross/monthWorkingDays : 0;
-  const lopDeduction = Math.round(perDayRateForContext * lopDays);
+  const lopDeduction = lopCost(startGross, month, lopDays);
   const wfhExcessDays = wfhExcessDaysFor(id, month);
-  const wfhDeduction = Math.round(perDayRateForContext * 0.25 * wfhExcessDays);
+  const wfhDeduction = lopCost(startGross, month, 0.25 * wfhExcessDays);
 
   showModal(`
     <div class="modal-head"><h3>${existing?"Edit":"Add to"} payroll — ${MONTH_LABEL[month]}</h3><button class="modal-close" onclick="closeModal()"><svg class="icon" style="width:14px;height:14px"><use href="#i-x"/></svg></button></div>

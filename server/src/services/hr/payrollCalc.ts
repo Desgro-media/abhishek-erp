@@ -3,6 +3,7 @@ import { prisma } from "../../db/prisma";
 import { computeLopDays, computeWfhExcessDays } from "./leaveBalance";
 import { workingDaysInMonth } from "./workingDays";
 import { effectiveSchedule } from "./payrollSchedule";
+import { PAYROLL_DAYS_PER_MONTH, usesCurrentPayrollRules } from "./payrollRules";
 
 // Same formula as the old computePayrollRow() in app.js: 60/20/20 basic/HRA/
 // special split, 12% PF on basic, flat ₹200 PT, LOP priced at gross/working
@@ -34,18 +35,21 @@ export async function computePayrollRow(employeeId: string, month: string, db: P
   const recoveringAdvances = (await db.advance.findMany({ where: { employeeId, status: "RECOVERING" } })).filter((a) => dueInMonth(a, month));
   const advDeduction = recoveringAdvances.reduce((sum, a) => sum + Math.min(Number(a.monthlyDeduction), Number(a.balance)), 0);
 
-  const monthWorkingDays = await workingDaysInMonth(month, db);
-  const lopDays = await computeLopDays(employeeId, month, db);
+  const fixedDays = usesCurrentPayrollRules(month);
+  const monthWorkingDays = fixedDays ? PAYROLL_DAYS_PER_MONTH : await workingDaysInMonth(month, db);
+  // A month can hold 26-27 real working days; leave for all of them must not cost more than the full salary.
+  const rawLopDays = await computeLopDays(employeeId, month, db);
+  const lopDays = fixedDays ? Math.min(rawLopDays, monthWorkingDays) : rawLopDays;
   const perDayRate = monthWorkingDays ? gross / monthWorkingDays : 0;
 
   // Joined partway through the month (or after it): pay only the working days from the joining date on.
-  // The working days before joining come off at the same per-day rate as LOP.
+  // Whatever those days fall short of the month's salary days comes off at the same per-day rate as LOP.
   const employee = await db.employee.findUnique({ where: { id: employeeId }, select: { joinedAt: true } });
   const joinedIso = employee?.joinedAt.toISOString().slice(0, 10) ?? "";
   const joinedMonth = joinedIso.slice(0, 7);
   let preJoiningDays = 0;
   if (joinedMonth > month) preJoiningDays = monthWorkingDays;
-  else if (joinedMonth === month) preJoiningDays = monthWorkingDays - (await workingDaysInMonth(month, db, Number(joinedIso.slice(8, 10))));
+  else if (joinedMonth === month) preJoiningDays = Math.max(0, monthWorkingDays - (await workingDaysInMonth(month, db, Number(joinedIso.slice(8, 10)))));
   const preJoiningDeduction = preJoiningDays >= monthWorkingDays ? gross : Math.round(perDayRate * preJoiningDays);
   const lopDeduction = Math.round(perDayRate * lopDays);
 
