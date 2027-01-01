@@ -397,8 +397,12 @@ function workingDaysInMonth(monthStr){ // "2026-09"
   const last = daysInCalendarMonth(y,m);
   return workingDaysInRange(`${monthStr}-01`, `${monthStr}-${String(last).padStart(2,'0')}`);
 }
-// Salary is always priced on 25 working days a month (mirrors payrollCalc.ts). Attendance and leave keep using the real calendar above.
-const PAYROLL_DAYS_PER_MONTH = 25;
+// From December 2026 salary is priced on 25 working days a month; earlier months keep their calendar count (mirrors payrollCalc.ts).
+// Attendance and leave always use the real calendar above.
+const PAYROLL_DAYS_PER_MONTH = 25, FIXED_PAYROLL_DAYS_FROM = "2026-12";
+function payrollDaysIn(month){ return month >= FIXED_PAYROLL_DAYS_FROM ? PAYROLL_DAYS_PER_MONTH : workingDaysInMonth(month); }
+// Estimated pay cut for `days` full days off in a month — never more than the month's salary.
+function lopCost(gross, month, days){ const wd = payrollDaysIn(month); return wd ? Math.round((gross||0)/wd*Math.min(days, wd)) : 0; }
 function workingDaysMTD(){ return workingDaysInRange(TODAY.slice(0,7)+"-01", TODAY); }
 
 // Loss of Pay days for an employee, for a given payroll month — mirrors the server's computeLopDays
@@ -5588,7 +5592,7 @@ function workspaceLeave(){
       <div class="banner" style="margin-top:12px;">
         <svg class="icon" style="width:15px;height:15px"><use href="#i-sliders"/></svg>
         <div><b>This is already affecting your payroll.</b> ${bal.lopDays>0?(()=>{
-          const over = Math.max(0, bal.leaveDays-(bal.leaveCap ?? hrPolicy.paidLeavesPerMonth)), un = bal.unpaidLeaveDays||0, est = currentUser.salary ? Math.round(currentUser.salary/PAYROLL_DAYS_PER_MONTH*Math.min(bal.lopDays, PAYROLL_DAYS_PER_MONTH)) : 0;
+          const over = Math.max(0, bal.leaveDays-(bal.leaveCap ?? hrPolicy.paidLeavesPerMonth)), un = bal.unpaidLeaveDays||0, est = lopCost(currentUser.salary, bal.month, bal.lopDays);
           const parts = [over>0?`${over} paid-leave day${over===1?"":"s"} beyond your ${bal.leaveCap ?? hrPolicy.paidLeavesPerMonth}-day allowance`:"", un>0?`${un} unpaid leave day${un===1?"":"s"} (always deducted in full)`:""].filter(Boolean).join(" and ");
           return `Loss of Pay: ${parts} = ${bal.lopDays} day${bal.lopDays===1?"":"s"} of salary${est?`, about ${inr(est)}`:""}.`; })():""} ${bal.wfhExcessDays>0?`${bal.wfhExcessDays} WFH day${bal.wfhExcessDays===1?"":"s"} beyond your ${hrPolicy.paidWfhPerMonth}/month allowance is paid at 75% instead of full pay.`:""} It appears in My Payroll once this month's payroll is processed.</div>
       </div>` : `
@@ -5698,14 +5702,13 @@ async function updateLeaveImpactNote(){
   if(fromEl.value!==from || toEl.value!==to || !document.getElementById('leave-impact-note')) return;
 
   const dayKey = isWfh ? 'wfhDays' : 'leaveDays', capKey = isWfh ? 'wfhCap' : 'leaveCap';
-  const perDay = (currentUser.salary||0)/PAYROLL_DAYS_PER_MONTH;
   const withExcess = months.map(m=>{
     const usage = applyLeaveMonthUsage[m];
     if(!usage) return null;
     const newTotal = usage[dayKey] + newDaysByMonth[m];
     // Partially Paid WFH never uses the free allowance — every requested day is a 25% cut.
     const excess = isPartial ? newDaysByMonth[m] : Math.max(0, newTotal - usage[capKey]);
-    return excess>0 ? {month:m, excess, cap:usage[capKey], partial:isPartial, cost:Math.round(perDay*(isWfh ? excess*0.25 : Math.min(excess, PAYROLL_DAYS_PER_MONTH)))} : null;
+    return excess>0 ? {month:m, excess, cap:usage[capKey], partial:isPartial, cost:lopCost(currentUser.salary, m, isWfh ? excess*0.25 : excess)} : null;
   }).filter(Boolean);
 
   if(withExcess.length){
@@ -6699,7 +6702,7 @@ function hrPolicies(){
     </div>
   </div>
   <div class="panel">
-    <div class="panel-head"><div><h3>Working days</h3><div class="sub">Weekly off + marked holidays — every other day counts as a working day, automatically, across Attendance and Leave. Payroll always uses ${PAYROLL_DAYS_PER_MONTH} days a month</div></div></div>
+    <div class="panel-head"><div><h3>Working days</h3><div class="sub">Weekly off + marked holidays — every other day counts as a working day, automatically, across Attendance and Leave. Payroll uses a fixed ${PAYROLL_DAYS_PER_MONTH} days a month from December 2026</div></div></div>
     <div class="panel-body" style="padding-bottom:6px;">
       <div class="field-row cols-3">
         <div><label class="field-label">Weekly off</label><select class="field-input" id="policy-weekly-off" onchange="saveWeeklyOff(this.value)">${WEEKDAY_NAMES.map((d,i)=>`<option value="${i}" ${hrPolicy.weeklyOff===i?'selected':''}>${d}</option>`).join('')}</select></div>
@@ -7487,10 +7490,9 @@ async function openAddPayrollEntry(id){
   const advOutstanding = empAdvances.filter(a=>a.status==="Approved").reduce((s,a)=>s+a.balance,0);
   const eu = earnedUnpaidFor(e);
   const lopDays = lopDaysFor(id, month);
-  const perDayRateForContext = startGross/PAYROLL_DAYS_PER_MONTH;
-  const lopDeduction = Math.round(perDayRateForContext * Math.min(lopDays, PAYROLL_DAYS_PER_MONTH));
+  const lopDeduction = lopCost(startGross, month, lopDays);
   const wfhExcessDays = wfhExcessDaysFor(id, month);
-  const wfhDeduction = Math.round(perDayRateForContext * 0.25 * wfhExcessDays);
+  const wfhDeduction = lopCost(startGross, month, 0.25 * wfhExcessDays);
 
   showModal(`
     <div class="modal-head"><h3>${existing?"Edit":"Add to"} payroll — ${MONTH_LABEL[month]}</h3><button class="modal-close" onclick="closeModal()"><svg class="icon" style="width:14px;height:14px"><use href="#i-x"/></svg></button></div>

@@ -15,10 +15,12 @@ import { effectiveSchedule } from "./payrollSchedule";
 // correctly). No month on file (older requests) = recover from whichever month is processed next.
 const dueInMonth = (a: { deductFromMonth: string | null }, month: string) => !a.deductFromMonth || a.deductFromMonth <= month;
 
-// Company rule: salary is always priced on 25 working days, whatever the calendar month holds.
-// Attendance and leave counting still use the real calendar (workingDaysInMonth).
-// Mirrored by PAYROLL_DAYS_PER_MONTH in public/js/app.js.
+// Company rule: from December 2026, salary is priced on 25 working days whatever the calendar month holds.
+// Earlier months keep the real calendar count they were paid on (payroll is recomputed on every read, so
+// applying 25 to them would change months already settled). Attendance and leave always use the real calendar.
+// Mirrored by payrollDaysIn() in public/js/app.js.
 export const PAYROLL_DAYS_PER_MONTH = 25;
+export const FIXED_PAYROLL_DAYS_FROM = "2026-12";
 
 export async function computePayrollRow(employeeId: string, month: string, db: Prisma.TransactionClient = prisma) {
   const entry = await db.payrollEntry.findUnique({
@@ -39,13 +41,15 @@ export async function computePayrollRow(employeeId: string, month: string, db: P
   const recoveringAdvances = (await db.advance.findMany({ where: { employeeId, status: "RECOVERING" } })).filter((a) => dueInMonth(a, month));
   const advDeduction = recoveringAdvances.reduce((sum, a) => sum + Math.min(Number(a.monthlyDeduction), Number(a.balance)), 0);
 
-  const monthWorkingDays = PAYROLL_DAYS_PER_MONTH;
+  const fixedDays = month >= FIXED_PAYROLL_DAYS_FROM;
+  const monthWorkingDays = fixedDays ? PAYROLL_DAYS_PER_MONTH : await workingDaysInMonth(month, db);
   // A month can hold 26-27 real working days; leave for all of them must not cost more than the full salary.
-  const lopDays = Math.min(await computeLopDays(employeeId, month, db), monthWorkingDays);
-  const perDayRate = gross / monthWorkingDays;
+  const rawLopDays = await computeLopDays(employeeId, month, db);
+  const lopDays = fixedDays ? Math.min(rawLopDays, monthWorkingDays) : rawLopDays;
+  const perDayRate = monthWorkingDays ? gross / monthWorkingDays : 0;
 
   // Joined partway through the month (or after it): pay only the working days from the joining date on.
-  // Whatever those days fall short of the 25-day month comes off at the same per-day rate as LOP.
+  // Whatever those days fall short of the month's salary days comes off at the same per-day rate as LOP.
   const employee = await db.employee.findUnique({ where: { id: employeeId }, select: { joinedAt: true } });
   const joinedIso = employee?.joinedAt.toISOString().slice(0, 10) ?? "";
   const joinedMonth = joinedIso.slice(0, 7);
