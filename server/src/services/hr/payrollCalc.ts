@@ -15,6 +15,11 @@ import { effectiveSchedule } from "./payrollSchedule";
 // correctly). No month on file (older requests) = recover from whichever month is processed next.
 const dueInMonth = (a: { deductFromMonth: string | null }, month: string) => !a.deductFromMonth || a.deductFromMonth <= month;
 
+// Company rule: salary is always priced on 25 working days, whatever the calendar month holds.
+// Attendance and leave counting still use the real calendar (workingDaysInMonth).
+// Mirrored by PAYROLL_DAYS_PER_MONTH in public/js/app.js.
+export const PAYROLL_DAYS_PER_MONTH = 25;
+
 export async function computePayrollRow(employeeId: string, month: string, db: Prisma.TransactionClient = prisma) {
   const entry = await db.payrollEntry.findUnique({
     where: { employeeId_month: { employeeId, month } },
@@ -34,18 +39,19 @@ export async function computePayrollRow(employeeId: string, month: string, db: P
   const recoveringAdvances = (await db.advance.findMany({ where: { employeeId, status: "RECOVERING" } })).filter((a) => dueInMonth(a, month));
   const advDeduction = recoveringAdvances.reduce((sum, a) => sum + Math.min(Number(a.monthlyDeduction), Number(a.balance)), 0);
 
-  const monthWorkingDays = await workingDaysInMonth(month, db);
-  const lopDays = await computeLopDays(employeeId, month, db);
-  const perDayRate = monthWorkingDays ? gross / monthWorkingDays : 0;
+  const monthWorkingDays = PAYROLL_DAYS_PER_MONTH;
+  // A month can hold 26-27 real working days; leave for all of them must not cost more than the full salary.
+  const lopDays = Math.min(await computeLopDays(employeeId, month, db), monthWorkingDays);
+  const perDayRate = gross / monthWorkingDays;
 
   // Joined partway through the month (or after it): pay only the working days from the joining date on.
-  // The working days before joining come off at the same per-day rate as LOP.
+  // Whatever those days fall short of the 25-day month comes off at the same per-day rate as LOP.
   const employee = await db.employee.findUnique({ where: { id: employeeId }, select: { joinedAt: true } });
   const joinedIso = employee?.joinedAt.toISOString().slice(0, 10) ?? "";
   const joinedMonth = joinedIso.slice(0, 7);
   let preJoiningDays = 0;
   if (joinedMonth > month) preJoiningDays = monthWorkingDays;
-  else if (joinedMonth === month) preJoiningDays = monthWorkingDays - (await workingDaysInMonth(month, db, Number(joinedIso.slice(8, 10))));
+  else if (joinedMonth === month) preJoiningDays = Math.max(0, monthWorkingDays - (await workingDaysInMonth(month, db, Number(joinedIso.slice(8, 10)))));
   const preJoiningDeduction = preJoiningDays >= monthWorkingDays ? gross : Math.round(perDayRate * preJoiningDays);
   const lopDeduction = Math.round(perDayRate * lopDays);
 
