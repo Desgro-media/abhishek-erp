@@ -3,6 +3,7 @@ import { prisma } from "../../db/prisma";
 import { computeLopDays, computeWfhExcessDays } from "./leaveBalance";
 import { workingDaysInMonth } from "./workingDays";
 import { effectiveSchedule } from "./payrollSchedule";
+import { PAYROLL_DAYS_PER_MONTH, usesCurrentPayrollRules } from "./payrollRules";
 
 // Same formula as the old computePayrollRow() in app.js: 60/20/20 basic/HRA/
 // special split, 12% PF on basic, flat ₹200 PT, LOP priced at gross/working
@@ -14,13 +15,6 @@ import { effectiveSchedule } from "./payrollSchedule";
 // An advance only comes off a payroll month on/after the one the employee asked for (YYYY-MM strings compare
 // correctly). No month on file (older requests) = recover from whichever month is processed next.
 const dueInMonth = (a: { deductFromMonth: string | null }, month: string) => !a.deductFromMonth || a.deductFromMonth <= month;
-
-// Company rule: from December 2026, salary is priced on 25 working days whatever the calendar month holds.
-// Earlier months keep the real calendar count they were paid on (payroll is recomputed on every read, so
-// applying 25 to them would change months already settled). Attendance and leave always use the real calendar.
-// Mirrored by payrollDaysIn() in public/js/app.js.
-export const PAYROLL_DAYS_PER_MONTH = 25;
-export const FIXED_PAYROLL_DAYS_FROM = "2026-12";
 
 export async function computePayrollRow(employeeId: string, month: string, db: Prisma.TransactionClient = prisma) {
   const entry = await db.payrollEntry.findUnique({
@@ -41,7 +35,7 @@ export async function computePayrollRow(employeeId: string, month: string, db: P
   const recoveringAdvances = (await db.advance.findMany({ where: { employeeId, status: "RECOVERING" } })).filter((a) => dueInMonth(a, month));
   const advDeduction = recoveringAdvances.reduce((sum, a) => sum + Math.min(Number(a.monthlyDeduction), Number(a.balance)), 0);
 
-  const fixedDays = month >= FIXED_PAYROLL_DAYS_FROM;
+  const fixedDays = usesCurrentPayrollRules(month);
   const monthWorkingDays = fixedDays ? PAYROLL_DAYS_PER_MONTH : await workingDaysInMonth(month, db);
   // A month can hold 26-27 real working days; leave for all of them must not cost more than the full salary.
   const rawLopDays = await computeLopDays(employeeId, month, db);

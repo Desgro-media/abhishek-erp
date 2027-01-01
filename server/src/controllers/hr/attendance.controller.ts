@@ -1,4 +1,5 @@
 import { ensureCarryForward, ensureCarryForwardAll, thisMonth } from "../../services/hr/leaveBalance";
+import { usesCurrentPayrollRules } from "../../services/hr/payrollRules";
 import { RequestHandler } from "express";
 import { prisma } from "../../db/prisma";
 import { asyncHandler } from "../../utils/asyncHandler";
@@ -66,9 +67,16 @@ export const getMonthlySummary: RequestHandler = asyncHandler(async (req, res) =
   const start = new Date(Date.UTC(my, mm - 1, 1));
   const end = new Date(Date.UTC(my, mm, 1));
 
+  // Days before someone's joining date don't count, the same as payroll (see payrollRules.ts).
+  const joiners = usesCurrentPayrollRules(month)
+    ? await prisma.employee.findMany({ where: { joinedAt: { gt: start } }, select: { id: true, joinedAt: true } })
+    : [];
   const grouped = await prisma.attendanceRecord.groupBy({
     by: ["employeeId", "status"],
-    where: { date: { gte: start, lt: end }, status: { in: ["ON_LEAVE", "WFH", "WFH_PARTIAL", "UNPAID_LEAVE"] } },
+    where: {
+      date: { gte: start, lt: end }, status: { in: ["ON_LEAVE", "WFH", "WFH_PARTIAL", "UNPAID_LEAVE"] },
+      NOT: joiners.map((j) => ({ employeeId: j.id, date: { lt: j.joinedAt } })),
+    },
     _count: { _all: true },
   });
 
@@ -82,7 +90,7 @@ export const getMonthlySummary: RequestHandler = asyncHandler(async (req, res) =
   }
 
   // Approved half / quarter days aren't attendance records; they count as fractions, the same as payroll and the balance card.
-  const partials = await prisma.leaveRequest.findMany({ where: { status: "APPROVED", duration: { not: "FULL_DAY" }, fromDate: { gte: start, lt: end } }, select: { employeeId: true, type: true, days: true } });
+  const partials = await prisma.leaveRequest.findMany({ where: { status: "APPROVED", duration: { not: "FULL_DAY" }, fromDate: { gte: start, lt: end }, NOT: joiners.map((j) => ({ employeeId: j.id, fromDate: { lt: j.joinedAt } })) }, select: { employeeId: true, type: true, days: true } });
   for (const r of partials) {
     const row = (byEmployee[r.employeeId] ??= { leave: 0, wfh: 0, partialWfh: 0, unpaidLeave: 0 });
     const n = Number(r.days);
