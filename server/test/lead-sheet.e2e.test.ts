@@ -226,6 +226,8 @@ test("each tab can be filed under a department; Meta Ads gets service → depart
   assert.equal(m.body.departments["PM sheet"], "Performance Marketing");
   assert.equal(m.body.departments["Graphic Design"], "Graphic Design", "an ERP department is its own department");
   assert.equal(m.body.departments["Web kerala"], undefined, "a tab with no department is left out");
+  const ls = await call("GET", "/crm/lead-settings", tok.rep);
+  assert.equal(ls.body.serviceDepartments["PM sheet"], "Performance Marketing", "the Leads page filters by the same departments");
   // A tab deleted and made again keeps its department, like its service.
   tabList = [{ gid: "0", name: "Web kerala" }, { gid: "33", name: "PB NEW " }, { gid: "44", name: "PM sheet" }];
   await call("POST", "/crm/lead-sheet/refresh-tabs", tok.admin);

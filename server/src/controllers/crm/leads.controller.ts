@@ -1,5 +1,6 @@
 import { autoStartServices } from "../../services/boardAutoStart";
 import { RequestHandler } from "express";
+import { serviceDepartments } from "../../services/leadSheet";
 import { prisma } from "../../db/prisma";
 import { asyncHandler } from "../../utils/asyncHandler";
 import { seesWholeSalesTeam } from "../../middleware/crmAccess";
@@ -272,7 +273,7 @@ export const convertLead: RequestHandler = asyncHandler(async (req, res) => {
 export const getLeadSettings: RequestHandler = asyncHandler(async (_req, res) => {
   // The Meta sheet's tab names are the lead services, so every screen offers exactly those.
   const tabs = await prisma.leadSheetTab.findMany({ where: { service: { not: null } }, orderBy: { position: "asc" }, select: { service: true } });
-  res.json({ conversionThreshold: await getLeadConversionThreshold(), sheetServices: [...new Set(tabs.map((t) => t.service!))] });
+  res.json({ conversionThreshold: await getLeadConversionThreshold(), sheetServices: [...new Set(tabs.map((t) => t.service!))], serviceDepartments: await serviceDepartments() });
 });
 
 // Admin only. Lowering it converts any lead whose recorded payments already reach the new figure, so a

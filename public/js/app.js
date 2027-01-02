@@ -508,6 +508,9 @@ function setLeadsMonthFilter(v){ leadsMonthFilter = v; render(); }
 // Leads page: narrow everything (KPIs, open queue, flow, list) to one service / department.
 let leadsServiceFilter = "All";
 function setLeadsServiceFilter(v){ leadsServiceFilter = v; render(); }
+// Department first; the individual sheets/services are only offered once a department is picked (there can be 20+ of them).
+let leadsDeptFilter = "All";
+function setLeadsDeptFilter(v){ leadsDeptFilter = v; leadsServiceFilter = "All"; render(); }
 // Whose leads the flow/list shows: "All", "Me", or one owner's name. Everyone sees the whole pipeline for tracking.
 let leadsOwnerFilter = "All";
 function setLeadsOwnerFilter(v){ leadsOwnerFilter = v; render(); }
@@ -711,10 +714,11 @@ let leadConversionThreshold = 5000;
 async function loadLeads(){
   const [d, settings] = await Promise.all([apiJson("/api/crm/leads"), apiJson("/api/crm/lead-settings").catch(()=>null)]);
   marketingLeads = d.leads.map(mapLead);
-  if(settings){ leadConversionThreshold = Number(settings.conversionThreshold); leadSheetServices = settings.sheetServices || []; }
+  if(settings){ leadConversionThreshold = Number(settings.conversionThreshold); leadSheetServices = settings.sheetServices || []; leadServiceDepts = settings.serviceDepartments || {}; }
 }
 // The Meta sheet's tab names are the services leads are filed under; before a sheet is connected, the ERP's departments.
 let leadSheetServices = [];
+let leadServiceDepts = {};   // service → the department chosen for its tab in "Meta leads sheet"
 const leadServiceChoices = (current) => { const base = leadSheetServices.length ? leadSheetServices : SERVICE_DEPARTMENTS; return current && !base.includes(current) ? [...base, current] : base; };
 // Pipeline stages. "Won" is only ever reached by converting the lead into a client (today: quote -> invoice),
 // never by moving a card; "Lost" needs a reason. The server enforces both.
@@ -900,7 +904,7 @@ function renderLeadSheetModal(msg){
             <input class="field-input ls-tab" list="ls-services" data-gid="${esc(t.gid)}" value="${esc(t.service||'')}" placeholder="Skip this tab" style="width:190px;">
             <select class="field-input ls-dept" data-gid="${esc(t.gid)}" style="width:190px;" title="Department this tab's leads and spend count under"><option value="">Department…</option>${st.services.map(dp=>`<option value="${esc(dp)}" ${t.department===dp?'selected':''}>${esc(dp)}</option>`).join('')}</select></div>`).join('')}
         </div>
-        <div class="subtext">Every tab is filed under a service name. Pick one from the list or type a new one (e.g. Personal Branding). Clear the box to skip a tab. The department decides where the tab's leads and spend count in Meta Ads → Leads &amp; spend → By department.</div>
+        <div class="subtext">Every tab is filed under a service name. Pick one from the list or type a new one (e.g. Personal Branding). Clear the box to skip a tab. The department decides where the tab's leads show in the Leads filter and Sales Overview, and where its leads and spend count in Meta Ads → Leads &amp; spend → By department.</div>
       </div>
       <div style="display:flex;gap:16px;flex-wrap:wrap;align-items:flex-end;">
         <div><label class="field-label">Import leads created from</label><input class="field-input" type="date" id="ls-from" value="${c&&c.importFrom?String(c.importFrom).slice(0,10):''}"></div>
@@ -935,7 +939,7 @@ function leadSheetFormBody(){
     tabs: [...document.querySelectorAll(".ls-tab")].map(s=>{ const dp = document.querySelector(`.ls-dept[data-gid="${CSS.escape(s.dataset.gid)}"]`); return { gid:s.dataset.gid, service:s.value||null, department: dp ? (dp.value||null) : undefined }; }) };
 }
 async function saveLeadSheet(){
-  try{ leadSheetState = await apiJson("/api/crm/lead-sheet", { method:"PUT", headers:{"Content-Type":"application/json"}, body: JSON.stringify(leadSheetFormBody()) }); toast("Saved"); renderLeadSheetModal(); }
+  try{ leadSheetState = await apiJson("/api/crm/lead-sheet", { method:"PUT", headers:{"Content-Type":"application/json"}, body: JSON.stringify(leadSheetFormBody()) }); await loadLeads(); toast("Saved"); render(); renderLeadSheetModal(); }
   catch(err){ toast(err.message || "Couldn't save"); }
 }
 async function syncLeadSheetNow(){
@@ -7943,14 +7947,16 @@ function salesSetMonth(m){ salesMonth = m; loadSalesOverview().then(render).catc
 function salesMonthSelect(){ return `<select class="field-input" style="width:auto;padding:5px 8px;font-size:12px;" aria-label="Month" onchange="salesSetMonth(this.value)">${pmMonthOptions().map(m=>`<option value="${m}" ${m===salesMonth?'selected':''}>${monthLabel(m)}</option>`).join('')}</select>`; }
 function salesOpenPerson(id){ salesViewId = id; render(); window.scrollTo(0,0); }
 function salesClosePerson(){ salesViewId = null; render(); }
-// Meta form / service name → department (e.g. "NEW PB 24-11-2016" is Marketing Consultation, "Web kerala" Web Development).
+// Lead service → department: the one chosen for its tab in "Meta leads sheet"; for a tab nobody has set yet (or one since
+// removed from the sheet) it is read from the name, e.g. "PB Lead" is Production, "Web kerala" Web Development.
 function leadDeptOf(svc){
+  if(Object.hasOwn(leadServiceDepts, svc)) return leadServiceDepts[svc];
   const s = String(svc||'').toUpperCase();
   if(/PERFORMANCE|\bPM\b/.test(s)) return 'Performance Marketing';
-  if(/WEB|\bERP\b/.test(s)) return 'Web Development';
-  if(/PRODUCTION|MASTER/.test(s)) return 'Production';
+  if(/WEB|\bERP\b|E-?COMMERCE/.test(s)) return 'Web Development';
+  if(/PRODUCTION|MASTER|\bPB\b/.test(s)) return 'Production';
   if(/GRAPHIC/.test(s)) return 'Graphic Design';
-  if(/CONSULT|\bPB\b/.test(s)) return 'Marketing Consultation';
+  if(/CONSULT/.test(s)) return 'Marketing Consultation';
   return 'Other';
 }
 const salesWinRate = x => x.leads ? Math.round(100*x.converted/x.leads) : null;
@@ -9371,12 +9377,15 @@ function mktLeads(){
   const meName = currentUser && currentUser.name;
   const isSalesViewer = leadsOwnerFilter==="Me";
   const ownLeads = leadsOwnerFilter==="All" ? marketingLeads : marketingLeads.filter(l=>l.leadOwner===(leadsOwnerFilter==="Me"?meName:leadsOwnerFilter));
-  // Service filter: the ERP's services first, then any other label that came in from the Meta sheet (Personal Branding…).
+  // Department filter, then (inside a department) its own sheets/services.
   const svcCounts = {}; ownLeads.forEach(l=>{ svcCounts[l.serviceInterested] = (svcCounts[l.serviceInterested]||0)+1; });
   leadSheetServices.forEach(d=>{ if(svcCounts[d]==null) svcCounts[d]=0; });
   const svcList = leadSheetServices.length ? [...leadSheetServices, ...Object.keys(svcCounts).filter(d=>!leadSheetServices.includes(d) && svcCounts[d]>0).sort()] : [...SERVICE_DEPARTMENTS.filter(d=>svcCounts[d]!=null), ...Object.keys(svcCounts).filter(d=>!SERVICE_DEPARTMENTS.includes(d)).sort()];
-  if(leadsServiceFilter!=="All" && !svcList.includes(leadsServiceFilter)) leadsServiceFilter = "All";
-  const bySvc = l => leadsServiceFilter==="All" || l.serviceInterested===leadsServiceFilter;
+  const deptCounts = {}; ownLeads.forEach(l=>{ const d = leadDeptOf(l.serviceInterested); deptCounts[d] = (deptCounts[d]||0)+1; });
+  const deptList = [...SERVICE_DEPARTMENTS, ...(deptCounts.Other || leadsDeptFilter==="Other" ? ["Other"] : [])];
+  const deptSvcs = leadsDeptFilter==="All" ? [] : svcList.filter(sv=>leadDeptOf(sv)===leadsDeptFilter && svcCounts[sv]>0);
+  if(leadsServiceFilter!=="All" && !deptSvcs.includes(leadsServiceFilter)) leadsServiceFilter = "All";
+  const bySvc = l => (leadsDeptFilter==="All" || leadDeptOf(l.serviceInterested)===leadsDeptFilter) && (leadsServiceFilter==="All" || l.serviceInterested===leadsServiceFilter);
   const pipelineSource = ownLeads.filter(bySvc);
   const filtered = pipelineSource.filter(l=>matchesDateFilter(l.createdDate, leadsMonthFilter));
   const sorted = filtered.slice().sort((a,b)=>b.createdDate.localeCompare(a.createdDate));
@@ -9389,7 +9398,7 @@ function mktLeads(){
   const openAll = marketingLeads.filter(l=>!l.leadOwner);
   const openLeads = openAll.filter(l=>bySvc(l) && matchesDateFilter(l.createdDate, leadsMonthFilter)).slice().sort((a,b)=>b.createdDate.localeCompare(a.createdDate));
   const openHidden = openAll.length - openLeads.length;
-  const filtersOn = leadsServiceFilter!=="All" || leadsMonthFilter!=="All";
+  const filtersOn = leadsDeptFilter!=="All" || leadsMonthFilter!=="All";
   const canClaim = isSalesRole(currentUser);
   const activeCount = filtered.filter(l=>!['Won','Lost'].includes(leadStage(l))).length;
   const wonCount = filtered.filter(l=>leadStage(l)==='Won').length;
@@ -9397,7 +9406,7 @@ function mktLeads(){
   const winRate = (wonCount+lostCount) ? Math.round(wonCount/(wonCount+lostCount)*100) : null;
   const paidWaiting = filtered.filter(l=>!l.convertedClientId && l.paidTotal>0);
   return `
-  <div class="toolbar"><div class="filter-group"><span class="filter-label">Show</span><select class="select-sm" onchange="setLeadsMonthFilter(this.value)">${dateFilterOptions(pipelineSource.map(l=>l.createdDate), leadsMonthFilter, {custom:true})}</select>${dateRangeInputs(leadsMonthFilter)}<span class="filter-label" style="margin-left:14px;">Owner</span><select class="select-sm" onchange="setLeadsOwnerFilter(this.value)"><option value="All" ${leadsOwnerFilter==='All'?'selected':''}>Everyone</option>${meName?`<option value="Me" ${leadsOwnerFilter==='Me'?'selected':''}>My leads</option>`:''}${ownerNames.filter(n=>n!==meName).map(n=>`<option value="${esc(n)}" ${leadsOwnerFilter===n?'selected':''}>${esc(n)}</option>`).join('')}</select><span class="filter-label" style="margin-left:14px;">Service</span><select class="select-sm" onchange="setLeadsServiceFilter(this.value)"><option value="All" ${leadsServiceFilter==='All'?'selected':''}>All services</option>${svcList.map(sv=>`<option value="${esc(sv)}" ${leadsServiceFilter===sv?'selected':''}>${esc(sv)} (${svcCounts[sv]})</option>`).join('')}</select></div><div style="display:flex;gap:6px;"><button class="btn btn-sm ${leadsView==='board'?'primary':'ghost'}" onclick="setLeadsView('board')"><svg class="icon" style="width:12px;height:12px"><use href="#i-board"/></svg>Flow</button><button class="btn btn-sm ${leadsView==='list'?'primary':'ghost'}" onclick="setLeadsView('list')">List</button></div><button class="btn primary" onclick="openAddLead()"><svg class="icon" style="width:13px;height:13px"><use href="#i-plus"/></svg>New lead</button></div>
+  <div class="toolbar"><div class="filter-group"><span class="filter-label">Show</span><select class="select-sm" onchange="setLeadsMonthFilter(this.value)">${dateFilterOptions(pipelineSource.map(l=>l.createdDate), leadsMonthFilter, {custom:true})}</select>${dateRangeInputs(leadsMonthFilter)}<span class="filter-label" style="margin-left:14px;">Owner</span><select class="select-sm" onchange="setLeadsOwnerFilter(this.value)"><option value="All" ${leadsOwnerFilter==='All'?'selected':''}>Everyone</option>${meName?`<option value="Me" ${leadsOwnerFilter==='Me'?'selected':''}>My leads</option>`:''}${ownerNames.filter(n=>n!==meName).map(n=>`<option value="${esc(n)}" ${leadsOwnerFilter===n?'selected':''}>${esc(n)}</option>`).join('')}</select><span class="filter-label" style="margin-left:14px;">Department</span><select class="select-sm" onchange="setLeadsDeptFilter(this.value)"><option value="All" ${leadsDeptFilter==='All'?'selected':''}>All departments</option>${deptList.map(d=>`<option value="${esc(d)}" ${leadsDeptFilter===d?'selected':''}>${esc(d)} (${deptCounts[d]||0})</option>`).join('')}</select>${deptSvcs.length>1?`<span class="filter-label" style="margin-left:14px;">Sheet</span><select class="select-sm" onchange="setLeadsServiceFilter(this.value)"><option value="All" ${leadsServiceFilter==='All'?'selected':''}>All ${esc(leadsDeptFilter)} sheets</option>${deptSvcs.map(sv=>`<option value="${esc(sv)}" ${leadsServiceFilter===sv?'selected':''}>${esc(sv)} (${svcCounts[sv]})</option>`).join('')}</select>`:''}</div><div style="display:flex;gap:6px;"><button class="btn btn-sm ${leadsView==='board'?'primary':'ghost'}" onclick="setLeadsView('board')"><svg class="icon" style="width:12px;height:12px"><use href="#i-board"/></svg>Flow</button><button class="btn btn-sm ${leadsView==='list'?'primary':'ghost'}" onclick="setLeadsView('list')">List</button></div><button class="btn primary" onclick="openAddLead()"><svg class="icon" style="width:13px;height:13px"><use href="#i-plus"/></svg>New lead</button></div>
   <div class="kpi-grid">
     <div class="kpi-card"><div class="kpi-label">In Pipeline</div><div class="kpi-value mono">${activeCount}</div><div class="kpi-sub">not yet won or lost</div></div>
     <div class="kpi-card"><div class="kpi-label">Converted to Client</div><div class="kpi-value mono pos">${wonCount}</div></div>
@@ -9416,7 +9425,7 @@ function mktLeads(){
       <tbody>${openLeads.map(l=>`<tr><td><div style="font-weight:700;font-size:13px;">${esc(l.name)}</div>${l.email?`<div class="subtext">${esc(l.email)}</div>`:''}${l.notes?`<div class="subtext" style="white-space:normal;max-width:320px;">“${esc(l.notes)}”</div>`:''}${leadLatestNoteLine(l)}</td><td class="muted mono" style="font-size:12px;white-space:nowrap;">${l.phone?`<a href="tel:${esc(l.phone)}" style="color:inherit;text-decoration:none;">${esc(l.phone)}</a>`:"—"}</td><td class="muted">${esc(l.serviceInterested)}</td><td class="muted">${esc(l.source)}</td><td class="muted">${fmtDate(l.createdDate)}</td><td>${leadOwnerActionsCell(l)}</td></tr>`).join("")}</tbody>
     </table></div>
   </div>` : ''}
-  ${filtersOn && openHidden>0 ? `<div class="subtext" style="margin:-6px 4px 12px;">${openHidden} more unassigned lead${openHidden===1?'':'s'} ${openLeads.length?'are':'is'} hidden by the filters above. <a href="#" onclick="setLeadsMonthFilter('All');setLeadsServiceFilter('All');return false;">Show all</a></div>` : ''}
+  ${filtersOn && openHidden>0 ? `<div class="subtext" style="margin:-6px 4px 12px;">${openHidden} more unassigned lead${openHidden===1?'':'s'} ${openLeads.length?'are':'is'} hidden by the filters above. <a href="#" onclick="setLeadsMonthFilter('All');setLeadsDeptFilter('All');return false;">Show all</a></div>` : ''}
   ${leadsView==='board' ? `
   <div class="panel" id="leads-pipeline">
     <div class="panel-head"><div><h3>${isSalesViewer?'My lead flow':'Lead flow'}</h3><div class="sub">${filtered.length} of ${pipelineSource.length}${dateFilterSuffix(leadsMonthFilter)} · move each lead along as it progresses</div></div></div>
