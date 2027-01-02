@@ -1127,10 +1127,8 @@ function mapTask(t){
 }
 async function loadTasks(){ clientTasks = (await apiJson("/api/crm/tasks")).tasks.map(mapTask); }
 function tasksOf(clientId){ return clientTasks.filter(t=>t.clientId===clientId); }
-// A completed task stays visible on its board for 3 days, then moves to the archive — reachable via
-// the "Archive" button on the client's Workflow header (or on My Tasks for a Staff sign-in) rather
-// than cluttering the live board. doneDate is stamped by moveTask() the moment a task hits Done.
-function isTaskArchived(t){ return t.status==="Done" && !!t.doneDate && (new Date(TODAY)-new Date(t.doneDate))/86400000 >= 3; }
+// Completed work stays on its board for good (nothing is auto-archived); the newest finished card comes first in its column.
+const byNewestDone = (a,b)=>(b.doneDate||'').localeCompare(a.doneDate||'');
 
 /* ===================== ACCOUNTS ===================== */
 
@@ -5465,11 +5463,9 @@ function workspaceComplaints(){
   </div>`;
 }
 function workspaceTasks(){
-  const archivedCount = currentUser ? clientTasks.filter(t=>isMyTask(t) && isTaskArchived(t)).length : 0;
   return `
   <div class="toolbar">
-    <div class="banner muted" style="margin:0;flex:1;min-width:260px;"><svg class="icon" style="width:15px;height:15px"><use href="#i-sliders"/></svg><div>Every task assigned to you, across every client — drag a card between columns, or use the stage dropdown on each card. Completed tasks move to the archive after 3 days.</div></div>
-    ${archivedCount?`<button class="btn ghost" onclick="openTaskArchive()"><svg class="icon" style="width:13px;height:13px"><use href="#i-archive"/></svg>Archive (${archivedCount})</button>`:''}
+    <div class="banner muted" style="margin:0;flex:1;min-width:260px;"><svg class="icon" style="width:15px;height:15px"><use href="#i-sliders"/></svg><div>Every task assigned to you, across every client — drag a card between columns, or use the stage dropdown on each card.</div></div>
   </div>
   ${myContentItems.length ? `
   <div class="panel" style="margin-bottom:16px;">
@@ -8723,7 +8719,11 @@ function cardInMonth(t, month){
   const due = cardMonth(t);
   if(due===month) return true;
   if(cardDelivered(t) && t.doneDate && String(t.doneDate).slice(0,7)===month) return true;
-  return month===TODAY.slice(0,7) && t.status!=="Done" && (!due || due < month);
+  if(month!==TODAY.slice(0,7)) return false;
+  // This month also shows everything unfinished from earlier and everything already delivered, so a published card never drops
+  // off the board when the month changes. Recurring monthly tasks (t.cycle) are the exception: finished ones stay in their month.
+  if(cardDelivered(t)) return !t.cycle;
+  return (!t.cycle || t.status!=="Done") && (!due || due < month);
 }
 function cardOverdue(t){ return t.status!=="Done" && t.due && t.due < TODAY; }
 let boardDragId = null;
@@ -8785,8 +8785,8 @@ function serviceBoardHTML(c, svc, readOnly){
     <select class="select-sm" onchange="setBoardFilter('${c.id}','${q(svc)}','assignee',this.value)"><option value="All">All assignees</option>${team.map(t2=>`<option ${st.assignee===t2?'selected':''}>${esc(t2)}</option>`).join('')}</select>
     </div>
   </div>
-  <div class="subtext" style="margin-top:-4px;">Showing work due or published in ${M}${st.month===TODAY.slice(0,7)?', plus anything unfinished from earlier':''}.${edit?' Drag a card between columns or use its dropdown.':''}</div>
-  <div class="board-scroll"><div class="board">${stages.map(stage=>{ const cards = shown.filter(x=>x.stage===stage); return `
+  <div class="subtext" style="margin-top:-4px;">Showing work due or published in ${M}${st.month===TODAY.slice(0,7)?`, plus anything unfinished or already ${esc(last.toLowerCase())} from earlier`:''}.${edit?' Drag a card between columns or use its dropdown.':''}</div>
+  <div class="board-scroll"><div class="board">${stages.map(stage=>{ const cards = shown.filter(x=>x.stage===stage); if(stage===last) cards.sort(byNewestDone); return `
     <div class="col" data-stage="${esc(stage)}" ${edit?`ondragover="onDragOver(event)" ondragleave="onDragLeave(event)" ondrop="boardDrop(event,'${q(stage)}')"`:''}>
       <div class="col-head"><span class="name">${esc(stage)}</span><span class="count">${cards.length}</span></div>
       <div class="col-cards">${cards.map(card).join('')}</div>
@@ -8902,7 +8902,7 @@ function clientDetailPage(id){
   const c = clientById(id);
   const billingType = c.billingType || "Prepaid";
   const boardFilter = clientTaskBoardMonthFilter[id] || "All";
-  const boardTasks = tasksOf(id).filter(t=>!t.service && !isTaskArchived(t));
+  const boardTasks = tasksOf(id).filter(t=>!t.service);
   const boardTasksFiltered = boardTasks.filter(t=>matchesDateFilter(t.due, boardFilter));
   const clientInvoices = invoices.filter(i=>i.clientId===id).slice().sort((a,b)=>b.issued.localeCompare(a.issued));
   const billed = clientInvoices.reduce((s,i)=>s+invoiceTotal(i),0);
@@ -8946,7 +8946,6 @@ function clientDetailPage(id){
         <div style="display:flex;align-items:center;gap:8px;">Workflow<span class="faint" style="font-weight:600;font-size:11.5px;text-transform:none;letter-spacing:0;">${boardTasksFiltered.length} of ${boardTasks.length}${dateFilterSuffix(boardFilter)}</span></div>
         <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
           <div class="filter-group"><span class="filter-label">Show</span><select class="select-sm" onchange="setClientTaskBoardMonthFilter('${c.id}', this.value)">${dateFilterOptions(tasksOf(c.id).map(t=>t.due), boardFilter)}</select></div>
-          ${tasksOf(c.id).filter(isTaskArchived).length?`<button class="btn btn-sm ghost" onclick="openTaskArchive('${c.id}')"><svg class="icon" style="width:12px;height:12px"><use href="#i-archive"/></svg>Archive (${tasksOf(c.id).filter(isTaskArchived).length})</button>`:''}
           <button class="btn btn-sm ghost" onclick="openAddTask('${c.id}')"><svg class="icon" style="width:12px;height:12px"><use href="#i-plus"/></svg>Add task</button>
         </div>
       </div>
@@ -9799,15 +9798,13 @@ function taskCardHTML(t, showClient){
       </div>
     </div>`;
 }
-// A task archived 3+ days after completion (see isTaskArchived) drops off the live board — it's
-// still there, just reachable via the "Archive" button instead of taking up space in the Done column.
 function renderClientTaskBoard(clientId){
   const board = document.getElementById('client-task-board');
   if(!board) return;
   const boardFilter = clientTaskBoardMonthFilter[clientId] || "All";
-  const tasks = tasksOf(clientId).filter(t=>!t.service && !isTaskArchived(t)).filter(t=>matchesDateFilter(t.due, boardFilter));
+  const tasks = tasksOf(clientId).filter(t=>!t.service).filter(t=>matchesDateFilter(t.due, boardFilter));
   board.innerHTML = TASK_STAGES.map(stage=>{
-    const inStage = tasks.filter(t=>t.status===stage);
+    const inStage = tasks.filter(t=>t.status===stage); if(stage==='Done') inStage.sort(byNewestDone);
     return `<div class="col" data-stage="${stage}" ondragover="onTaskDragOver(event)" ondrop="onTaskDrop(event,'${stage}','${clientId}')" ondragleave="onTaskDragLeave(event)">
       <div class="col-head"><span class="name">${stage}</span><span class="count">${inStage.length}</span></div>
       <div class="col-cards">${inStage.map(t=>taskCardHTML(t)).join('')}</div>
@@ -9820,28 +9817,14 @@ function renderClientTaskBoard(clientId){
 function renderMyTaskBoard(){
   const board = document.getElementById('my-task-board');
   if(!board || !currentUser) return;
-  const tasks = clientTasks.filter(t=>isMyTask(t) && !isTaskArchived(t));
+  const tasks = clientTasks.filter(t=>isMyTask(t));
   board.innerHTML = TASK_STAGES.map(stage=>{
-    const inStage = tasks.filter(t=>t.status===stage);
+    const inStage = tasks.filter(t=>t.status===stage); if(stage==='Done') inStage.sort(byNewestDone);
     return `<div class="col" data-stage="${stage}" ondragover="onTaskDragOver(event)" ondrop="onTaskDrop(event,'${stage}','')" ondragleave="onTaskDragLeave(event)">
       <div class="col-head"><span class="name">${stage}</span><span class="count">${inStage.length}</span></div>
       <div class="col-cards">${inStage.map(t=>taskCardHTML(t, true)).join('')}</div>
     </div>`;
   }).join('');
-}
-// Read-only list of a client's (or, with no clientId, the signed-in Staff member's own) completed
-// tasks that have aged into the archive — opened from the "Archive" button next to Workflow / My Tasks.
-function openTaskArchive(clientId){
-  const scopeTasks = clientId ? tasksOf(clientId) : clientTasks.filter(t=>isMyTask(t));
-  const list = scopeTasks.filter(isTaskArchived).sort((a,b)=>(b.doneDate||'').localeCompare(a.doneDate||''));
-  showModal(`
-    <div class="modal-head"><h3>Completed tasks archive</h3><button class="modal-close" onclick="closeModal()"><svg class="icon" style="width:14px;height:14px"><use href="#i-x"/></svg></button></div>
-    <div class="modal-body">
-      ${list.length ? `<div class="table-wrap"><table class="data"><thead><tr><th>Task</th>${clientId?'':'<th>Client</th>'}<th>Assignee</th><th>Completed</th></tr></thead>
-        <tbody>${list.map(t=>`<tr><td style="font-weight:700;">${esc(t.title)}</td>${clientId?'':`<td class="muted">${clientLink(t.clientId, t.clientName)}</td>`}<td class="muted">${esc(t.assignedTo)}</td><td class="muted">${fmtDateShort(t.doneDate)}</td></tr>`).join("")}</tbody>
-      </table></div>` : `<div class="empty">Nothing archived yet — completed tasks move here 3 days after they're marked Done.</div>`}
-    </div>
-    <div class="modal-foot"><div></div><button type="button" class="btn ghost" onclick="closeModal()">Close</button></div>`);
 }
 let taskDragId = null;
 function onTaskDragStart(e,id){ taskDragId=id; e.dataTransfer.effectAllowed='move'; }
@@ -9850,8 +9833,7 @@ function onTaskDragLeave(e){ e.currentTarget.classList.remove('drop-hover'); }
 function onTaskDrop(e, stage, clientId){ e.preventDefault(); e.currentTarget.classList.remove('drop-hover'); if(taskDragId!=null) moveTask(taskDragId, stage); taskDragId=null; }
 // Re-renders whichever board is currently on screen — a client's own task board, or the cross-client
 // "My Tasks" board — since a moved task could belong to either depending on which view is open.
-// Stamps/clears doneDate as a task enters or leaves Done — that stamp is what the 3-day archive clock
-// (isTaskArchived) counts from.
+// Stamps/clears doneDate as a task enters or leaves Done.
 async function moveTask(taskId, stage){
   const t = clientTasks.find(x=>x.id===taskId); if(!t) return;
   const prevStatus = t.status, prevDone = t.doneDate;
