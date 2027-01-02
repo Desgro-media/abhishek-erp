@@ -331,11 +331,27 @@ async function loadPayrollMonth(month){
 function computePayrollRow(emp, month){
   return (payroll.history[month] && payroll.history[month].entries[emp.id]) || null;
 }
+// Who belongs in a month's payroll: everyone but Sales (commission-only) who had joined by the end of that month.
+function payrollEligibleFor(month){ return employees.filter(e=>e.dept!=='Sales' && (e.joined||'').slice(0,7) <= month); }
+function payrollPendingFor(month){ const rec = payroll.history[month]; return rec ? payrollEligibleFor(month).filter(e=>!(e.id in rec.entries)) : []; }
+// Months offered in the payroll / reports pickers, newest first: this month back to when the first employee joined, at most
+// 24 months. Only the latest two are loaded at sign-in; setPayrollMonth() fetches an older one when it's picked.
+function payrollMonthList(){
+  const cur = TODAY.slice(0,7), [cy,cm] = cur.split('-').map(Number);
+  const firstJoined = [...employees, ...archivedEmployees].map(e=>(e.joined||'').slice(0,7)).filter(Boolean).sort()[0] || cur;
+  const months = new Set([...Object.keys(payroll.history), payroll.selectedMonth]);
+  for(let i=0; i<24; i++){
+    const m = new Date(Date.UTC(cy, cm-1-i, 1)).toISOString().slice(0,7);
+    if(m < firstJoined) break;
+    months.add(m);
+  }
+  return [...months].sort().reverse();
+}
+function payrollMonthOptions(month){ return payrollMonthList().map(m=>`<option value="${m}" ${m===month?'selected':''}>${MONTH_LABEL[m]}</option>`).join(""); }
 function payrollMonthStatus(month){
   const ids = Object.keys(payroll.history[month].entries);
-  const payrollEligible = employees.filter(e=>e.dept!=='Sales').length;
   if(!ids.length) return "Adding entries";
-  if(ids.length < payrollEligible) return "Adding entries";
+  if(payrollPendingFor(month).length) return "Adding entries";
   const allSettled = ids.every(id=>computePayrollRow(byId(id),month).balance===0);
   return allSettled ? "Paid" : "Payments pending";
 }
@@ -4569,7 +4585,7 @@ const MODULES = [
     {id:"invoices", label:"Invoices", icon:"i-receipt", count:()=>invoices.filter(i=>invoiceStatus(i)==="Overdue").length},
     {id:"receipts", label:"Payment Receipts", icon:"i-receipt", count:()=>pendingSalesPayments().length},
     {id:"requests", label:"Payment Requests", icon:"i-coins", count:()=>pendingAdvanceDisbursements.length+pendingPaymentRequests().length},
-    {id:"payroll", label:"Payroll", icon:"i-wallet", count:()=>{ const m = payroll.history[payroll.selectedMonth]; return m ? employees.filter(e=>e.dept!=='Sales' && !(e.id in m.entries)).length : 0; }},
+    {id:"payroll", label:"Payroll", icon:"i-wallet", count:()=>payrollPendingFor(payroll.selectedMonth).length},
     {id:"payables", label:"Payables", icon:"i-coins", count:()=>payables.filter(p=>payableStatus(p)!=="Paid").length},
     {id:"expenses", label:"Expenses", icon:"i-file"},
     {id:"banks", label:"Banks", icon:"i-building"},
@@ -6334,15 +6350,15 @@ function payrollView(readOnly){
   // Sales draws no salary (commission-only, see SALES_COMMISSION_RATE) — never
   // nag to "add them to payroll"; if one already has an entry (e.g. left over
   // from before this was fixed), it still shows above via includedEmployees.
-  const pendingEmployees = employees.filter(e=>!includedIds.includes(e.id) && e.dept!=='Sales');
+  const pendingEmployees = payrollPendingFor(month);
   const rows = includedEmployees.map(e=>({emp:e, calc:computePayrollRow(e,month)}));
   const totals = rows.reduce((s,r)=>({gross:s.gross+r.calc.gross, ded:s.ded+r.calc.totalDeductions, net:s.net+r.calc.net, paid:s.paid+r.calc.paid, balance:s.balance+r.calc.balance}),{gross:0,ded:0,net:0,paid:0,balance:0});
   const status = payrollMonthStatus(month);
   return `
   <div class="toolbar">
-    <select class="select-sm" onchange="setPayrollMonth(this.value)">${Object.keys(payroll.history).sort().reverse().map(m=>`<option value="${m}" ${m===month?'selected':''}>${MONTH_LABEL[m]}</option>`).join("")}</select>
+    <select class="select-sm" onchange="setPayrollMonth(this.value)">${payrollMonthOptions(month)}</select>
     <div style="display:flex;align-items:center;gap:10px;">
-      <span class="faint" style="font-size:12px;">${includedEmployees.length} of ${employees.filter(e=>e.dept!=='Sales').length} added</span>
+      <span class="faint" style="font-size:12px;">${includedEmployees.length} of ${includedEmployees.length+pendingEmployees.length} added</span>
       ${pill(status,statusKind(status))}
     </div>
   </div>
@@ -7414,13 +7430,18 @@ function openPayslip(id, readOnly){
     </div>
     <div class="modal-foot"><button class="btn ghost" onclick="downloadPayslip('${e.id}')">Download PDF</button>${(isHRRole(currentUser)||isFinanceAdminUser(currentUser))?`<button class="btn ghost" onclick="openEditSchedule('${e.id}')">Edit schedule</button>`:''}${(!readOnly && c.balance>0)?`<button class="btn primary" onclick="openRecordPayment('${e.id}')"><svg class="icon" style="width:13px;height:13px"><use href="#i-wallet"/></svg>Record payment</button>`:'<div></div>'}<button class="btn ghost" onclick="closeModal()">Close</button></div>`);
 }
+let payrollMonthWanted = null;
 async function setPayrollMonth(m){
-  payroll.selectedMonth=m;
+  payrollMonthWanted = m;
   const jobs = [];
   if(!payroll.history[m] && (isHRRole(currentUser) || isFinanceAdminUser(currentUser))) jobs.push(loadPayrollMonth(m));
   if(!attendanceMonthSummary[m] && (isHRRole(currentUser) || (currentUser && currentUser.isAdmin))) jobs.push(loadAttendanceMonthSummary(m));
   if(!financeReportsCache.pl[m] && isFinanceAdminUser(currentUser)) jobs.push(loadFinanceReports(m));
-  await Promise.all(jobs);
+  // Switch only once the month has loaded, and only if another month wasn't picked meanwhile.
+  try{ await Promise.all(jobs); }
+  catch(err){ if(payrollMonthWanted===m){ toast(`Couldn't load ${MONTH_LABEL[m]}`); render(); } return; }
+  if(payrollMonthWanted!==m) return;
+  payroll.selectedMonth = m;
   render();
 }
 async function decideLeave(id,decision,overwriteAttendance){
@@ -9968,7 +9989,7 @@ function acctProfitability(embedded){
   const totalMargin = totals.revenue ? (totals.profit/totals.revenue*100) : null;
   return `
   ${embedded?'':`  <div class="toolbar">
-    <select class="select-sm" onchange="setPayrollMonth(this.value)">${Object.keys(payroll.history).sort().reverse().map(m=>`<option value="${m}" ${m===month?'selected':''}>${MONTH_LABEL[m]}</option>`).join("")}</select>
+    <select class="select-sm" onchange="setPayrollMonth(this.value)">${payrollMonthOptions(month)}</select>
     <span class="faint" style="font-size:12px;">Revenue: Finance-approved payments received in ${MONTH_LABEL[month]}, net of sales commission · Costs: ${MONTH_LABEL[month]}</span>
   </div>`}
   <div class="banner muted">
@@ -11266,7 +11287,7 @@ function acctReports(){
   const commissionRows = Object.keys(pl.commissionBySales).sort((a,b)=>pl.commissionBySales[b]-pl.commissionBySales[a]);
   const deptProfit = acctProfitability(true);
   return `
-  <div class="toolbar"><select class="select-sm" onchange="setPayrollMonth(this.value)">${Object.keys(payroll.history).sort().reverse().map(m=>`<option value="${m}" ${m===month?'selected':''}>${MONTH_LABEL[m]}</option>`).join("")}</select><div></div></div>
+  <div class="toolbar"><select class="select-sm" onchange="setPayrollMonth(this.value)">${payrollMonthOptions(month)}</select><div></div></div>
   <div class="banner muted"><svg class="icon" style="width:15px;height:15px"><use href="#i-sliders"/></svg><div>P&amp;L is accrual-basis (income when invoiced, expenses when incurred) for ${MONTH_LABEL[month]}. Click any line to see the individual records behind it. Liabilities below are grouped by their own liability account and only count what's due by the report date — recording a payment in Payables pays one down (and moves the bank balance) without ever touching P&amp;L again, since the expense was already recognized when it was incurred. Sales don't draw a salary — they earn ${Math.round(SALES_COMMISSION_RATE*100)}% commission on every payment Finance approves, logged automatically as a Commission payable. Payroll paid out through HR isn't posted to the bank ledger yet, so cash balances reflect invoice payments, payable settlements, expenses, transfers and journal entries only.</div></div>
   <div class="grid-2">
     <div class="panel">
